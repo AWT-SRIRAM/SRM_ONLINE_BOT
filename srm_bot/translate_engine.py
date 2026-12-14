@@ -286,8 +286,9 @@ async def translate_to_tamil(
         return texts
 
     filtered = [texts[i].replace("\\N", " \n ") for i in non_empty_indices]
-    batches = _chunk_by_budget(filtered, max_items=45, max_chars=4500)
-    total = len(filtered)
+    unique_texts = list(dict.fromkeys(filtered))
+    batches = _chunk_by_budget(unique_texts, max_items=45, max_chars=4500)
+    total = len(unique_texts)
     done = 0
     results_by_idx: list[list[str] | None] = [None] * len(batches)
     google_blocked = False
@@ -334,9 +335,11 @@ async def translate_to_tamil(
 
         await asyncio.gather(*(_process_batch(i, b) for i, b in enumerate(batches)))
 
-    translated_filtered = [
+    translated_unique = [
         line for part in results_by_idx if part for line in part
     ]
+    translation_map = dict(zip(unique_texts, translated_unique))
+    translated_filtered = [translation_map.get(t, t) for t in filtered]
 
     result = list(texts)
     for idx, trans in zip(non_empty_indices, translated_filtered):
