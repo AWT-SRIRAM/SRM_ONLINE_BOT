@@ -72,12 +72,22 @@ def format_vtt_timestamp(seconds: float) -> str:
     return format_srt_timestamp(seconds).replace(",", ".")
 
 
+_ASS_DRAWING_PREFIX_RE = re.compile(
+    r"^m\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?(?:\s+(?:[lbcspmn]|-?\d+(?:\.\d+)?)){3,}\s*",
+    re.I,
+)
+
+
 def clean_text(text: str) -> str:
-    """Strip ASS/HTML tags and normalize whitespace."""
+    """Strip ASS/HTML tags and normalize whitespace; drop ASS vector drawings."""
+    if re.search(r"\{\\[^}]*\\p[1-9]", text):
+        return ""
     text = re.sub(r"\{[^}]*\}", "", text)
     text = re.sub(r"<[^>]+>", "", text)
     text = text.replace("\\N", " ").replace("\\n", " ").replace("\\h", " ")
-    return " ".join(text.split())
+    cleaned = " ".join(text.split())
+    cleaned = _ASS_DRAWING_PREFIX_RE.sub("", cleaned).strip()
+    return cleaned
 
 
 def is_japanese(text: str) -> bool:

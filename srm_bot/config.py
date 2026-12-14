@@ -56,9 +56,11 @@ DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "").strip()
 DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-2").strip() or "nova-2"
 LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small").strip() or "small"
 
-# TRANSLATE_BACKEND: "google" (free, no key), "nllb" (HF Inference API), or "groq" (LLM)
+# TRANSLATE_BACKEND: "google", "gemini", "nllb", or "groq"
 TRANSLATE_BACKEND = os.getenv("TRANSLATE_BACKEND", "google").strip().lower() or "google"
-GROQ_LLM_MODEL = os.getenv("GROQ_LLM_MODEL", "openai/gpt-oss-20b").strip() or "llama-3.3-70b-versatile"
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-lite-latest").strip() or "gemini-flash-lite-latest"
+GROQ_LLM_MODEL = os.getenv("GROQ_LLM_MODEL", "openai/gpt-oss-20b").strip() or "openai/gpt-oss-20b"
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 HF_NLLB_MODEL = os.getenv("HF_NLLB_MODEL", "facebook/nllb-200-distilled-600M").strip() or "facebook/nllb-200-distilled-600M"
 

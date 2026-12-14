@@ -253,8 +253,19 @@ async def _translate_groq_chunk(
     return None
 
 
+_GEMINI_SAFETY = [
+    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+]
+
+
 async def _translate_gemini_chunk(
-    session: aiohttp.ClientSession, chunk: list[str], src_lang: str
+    session: aiohttp.ClientSession,
+    chunk: list[str],
+    src_lang: str,
+    _allow_split: bool = True,
 ) -> list[str] | None:
     numbered = {str(idx): text for idx, text in enumerate(chunk)}
     prompt = (
@@ -266,35 +277,48 @@ async def _translate_gemini_chunk(
     )
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
+        "safetySettings": _GEMINI_SAFETY,
         "generationConfig": {
             "temperature": 0.2,
             "responseMimeType": "application/json",
         },
     }
-    for attempt in range(2):
+    for attempt in range(4):
         async with session.post(
             GEMINI_GENERATE_URL, params={"key": GEMINI_API_KEY}, json=payload
         ) as resp:
-            if resp.status == 429 and attempt == 0:
-                await asyncio.sleep(3.0)
+            if resp.status == 429 and attempt < 3:
+                retry_after = resp.headers.get("retry-after")
+                delay = float(retry_after) if retry_after and retry_after.replace(".", "", 1).isdigit() else (12.0 * (attempt + 1))
+                await asyncio.sleep(min(delay, 35.0))
                 continue
             if resp.status != 200:
                 return None
             data = await resp.json()
             candidates = data.get("candidates") or []
             if not candidates:
-                return None
+                break
             parts = (candidates[0].get("content") or {}).get("parts") or []
             content = "".join(p.get("text", "") for p in parts)
-            parsed = _extract_json_object(content)
+            try:
+                parsed = _extract_json_object(content)
+            except Exception:
+                break
             out = [str(parsed.get(str(idx), "")).strip() for idx in range(len(chunk))]
             missing = [i for i, item in enumerate(out) if not item]
             if len(missing) == len(chunk):
-                return None
+                break
             if missing:
                 for i in missing:
                     out[i] = chunk[i]
             return out
+
+    if _allow_split and len(chunk) > 10:
+        mid = len(chunk) // 2
+        left = await _translate_gemini_chunk(session, chunk[:mid], src_lang, _allow_split=False)
+        right = await _translate_gemini_chunk(session, chunk[mid:], src_lang, _allow_split=False)
+        if left is not None and right is not None:
+            return left + right
     return None
 
 
@@ -343,8 +367,8 @@ async def translate_to_tamil(
     use_gemini = TRANSLATE_BACKEND == "gemini" and bool(GEMINI_API_KEY)
     batches = _chunk_by_budget(
         unique_texts,
-        max_items=80 if use_gemini else 20,
-        max_chars=8000 if use_gemini else 1800,
+        max_items=60 if use_gemini else 20,
+        max_chars=4500 if use_gemini else 1800,
     )
     total = len(unique_texts)
     done = 0

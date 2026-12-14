@@ -77,6 +77,10 @@ class TestSubtitleUtils(unittest.TestCase):
         self.assertAlmostEqual(cues[0][1], 3.25, places=2)
         self.assertEqual(cues[0][2], "Hello from WebVTT!")
 
+        # ASS vector drawing commands should be filtered out
+        drawing_srt = "1\n00:00:01,000 --> 00:00:02,000\nm 36 38 b 36 50 30 55 23 57 l 16 59\n\n"
+        self.assertEqual(parse_srt_text(drawing_srt), [])
+
     def test_script_language_detection(self):
         self.assertEqual(detect_subtitle_language("வணக்கம் நண்பர்களே"), "ta")
         self.assertEqual(detect_subtitle_language("こんにちは世界"), "ja")
