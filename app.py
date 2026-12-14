@@ -117,6 +117,16 @@ def convert_sync(file_obj, mode_label: str) -> str:
     return asyncio.run(_convert_file_async(file_path, mode_label))
 
 
+try:
+    import spaces
+
+    @spaces.GPU
+    def _hf_zerogpu_noop() -> str:
+        return "ok"
+except Exception:
+    pass
+
+
 _start_telegram_bot_thread()
 
 with gr.Blocks(title="SRM Subtitle Converter") as demo:
