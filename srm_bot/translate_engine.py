@@ -213,6 +213,7 @@ async def _translate_groq_chunk(
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.2,
+        "reasoning_effort": "low",
         "response_format": {"type": "json_object"},
     }
     headers = {
@@ -285,12 +286,12 @@ async def translate_to_tamil(
         return texts
 
     filtered = [texts[i].replace("\\N", " \n ") for i in non_empty_indices]
-    batches = _chunk_by_budget(filtered, max_items=25, max_chars=2400)
+    batches = _chunk_by_budget(filtered, max_items=45, max_chars=4500)
     total = len(filtered)
     done = 0
     results_by_idx: list[list[str] | None] = [None] * len(batches)
     google_blocked = False
-    sem = asyncio.Semaphore(5)
+    sem = asyncio.Semaphore(3)
     timeout = aiohttp.ClientTimeout(total=120)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:

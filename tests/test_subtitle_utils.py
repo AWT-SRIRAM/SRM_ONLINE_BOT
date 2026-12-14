@@ -83,14 +83,15 @@ class TestSubtitleUtils(unittest.TestCase):
         self.assertEqual(detect_subtitle_language("안녕하세요"), "ko")
         self.assertEqual(detect_subtitle_language("नमस्ते दुनिया"), "hi")
 
-    def test_watermark_avoids_overlap(self):
+    def test_watermark_always_included(self):
         with tempfile.TemporaryDirectory() as tmp:
             early_path = os.path.join(tmp, "early.srt")
             late_path = os.path.join(tmp, "late.srt")
 
             write_srt_file([(0.5, 2.5, "Immediate line")], early_path, watermark=True)
             early_cues = parse_srt(early_path)
-            self.assertEqual(len(early_cues), 1)
+            self.assertEqual(len(early_cues), 3)
+            self.assertEqual(early_cues[0][2], "@SRIRAM007")
 
             write_srt_file([(8.0, 10.0, "Later line")], late_path, watermark=True)
             late_cues = parse_srt(late_path)

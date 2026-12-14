@@ -487,23 +487,13 @@ def write_srt_file(
 ) -> None:
     """Write UTF-8 BOM encoded SRT file compatible with VLC and MX Player."""
     valid_blocks = [(s, e, t.strip()) for s, e, t in blocks if t and t.strip()]
-    first_start = valid_blocks[0][0] if valid_blocks else 9999.0
-
     with open(output_path, "w", encoding="utf-8-sig") as f:
         idx = 1
         if watermark:
-            # Avoid overlapping with dialogue if the first cue starts immediately
-            if first_start >= 6.05:
-                f.write(f"{idx}\n00:00:00,010 --> 00:00:03,000\n@SRIRAM007\n\n")
-                idx += 1
-                f.write(f"{idx}\n00:00:03,010 --> 00:00:06,000\nDesigned by SRIRAM S\n\n")
-                idx += 1
-            elif first_start >= 2.2:
-                wm_end = format_srt_timestamp(min(3.0, first_start - 0.1))
-                f.write(
-                    f"{idx}\n00:00:00,010 --> {wm_end}\n@SRIRAM007 | Designed by SRIRAM S\n\n"
-                )
-                idx += 1
+            f.write(f"{idx}\n00:00:00,010 --> 00:00:03,000\n@SRIRAM007\n\n")
+            idx += 1
+            f.write(f"{idx}\n00:00:03,010 --> 00:00:06,000\nDesigned by SRIRAM S\n\n")
+            idx += 1
 
         for start, end, clean in valid_blocks:
             sanitized = clean.replace("{", "(").replace("}", ")")
