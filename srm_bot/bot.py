@@ -248,36 +248,17 @@ def create_bot() -> Client:
             await help_handler(client, cb.message)
         elif data == "menu_about":
             await about_handler(client, cb.message)
-
-    @app.on_message(
-        filters.private
-        & (filters.document | filters.video | filters.audio | filters.voice)
-    )
-    async def media_handler(client, message):
-        if message.date and message.date.timestamp() < bot_start_time:
-            return
-        if message.from_user is None:
-            return
-        uid = message.from_user.id
-        if ALLOWED_USERS and uid not in ALLOWED_USERS:
-            await message.reply_text("❌ You are not authorised to use this bot.")
-            return
-
-        if message.document:
-            mime = message.document.mime_type or ""
-            fname = (message.document.file_name or "").lower()
-            is_sub = fname.endswith((".srt", ".ass")) or mime in {
-                "text/plain",
-                "text/x-srt",
-                "application/x-subrip",
-                "text/vtt",
-            }
-            if not mime.startswith(("video/", "audio/")) and not is_sub:
-                await message.reply_text(
-                    "❌ Unsupported file. Send a video, audio, or `.srt`/`.ass` file."
+        elif data in {"pick_tamil", "pick_ass"}:
+            media_msg = cb.message.reply_to_message
+            if not media_msg:
+                await safe_edit(
+                    cb.message, "❌ **Original media message not found. Please send the file again.**"
                 )
                 return
+            chosen_mode = "tamil" if data == "pick_tamil" else "ass"
+            await _process_media_message(media_msg, chosen_mode, status_msg=cb.message)
 
+    async def _process_media_message(message, mode: str, status_msg=None):
         raw_name = getattr(
             message.document or message.video or message.audio or message.voice,
             "file_name",
@@ -285,9 +266,11 @@ def create_bot() -> Client:
         ) or "media.mp4"
         raw_name = os.path.basename(raw_name)
         ext = raw_name.rsplit(".", 1)[-1].lower() if "." in raw_name else "mp4"
-        mode = get_user_mode(uid)
 
-        status = await message.reply_text("⏳ **Queued...**")
+        status = status_msg or await message.reply_text("⏳ **Queued...**")
+        if status_msg:
+            await safe_edit(status, "⏳ **Queued...**")
+
         async with processing_lock:
             dl_path = audio_path = extracted_srt = out_path = None
             try:
@@ -411,6 +394,68 @@ def create_bot() -> Client:
                     await status.delete()
                 except RPCError:
                     pass
+
+    @app.on_message(
+        filters.private
+        & (filters.document | filters.video | filters.audio | filters.voice)
+    )
+    async def media_handler(client, message):
+        if message.date and message.date.timestamp() < bot_start_time:
+            return
+        if message.from_user is None:
+            return
+        uid = message.from_user.id
+        if ALLOWED_USERS and uid not in ALLOWED_USERS:
+            await message.reply_text("❌ You are not authorised to use this bot.")
+            return
+
+        if message.document:
+            mime = message.document.mime_type or ""
+            fname = (message.document.file_name or "").lower()
+            is_sub = fname.endswith((".srt", ".ass")) or mime in {
+                "text/plain",
+                "text/x-srt",
+                "application/x-subrip",
+                "text/vtt",
+            }
+            if not mime.startswith(("video/", "audio/")) and not is_sub:
+                await message.reply_text(
+                    "❌ Unsupported file. Send a video, audio, or `.srt`/`.ass` file."
+                )
+                return
+
+        raw_name = getattr(
+            message.document or message.video or message.audio or message.voice,
+            "file_name",
+            "media.mp4",
+        ) or "media.mp4"
+        ext = raw_name.rsplit(".", 1)[-1].lower() if "." in raw_name else ""
+
+        # Subtitle files (.srt / .ass) automatically translate to Tamil
+        if ext in {"srt", "ass"}:
+            await _process_media_message(message, "tamil")
+            return
+
+        # Audio / Video files ask the user which output format they want
+        keyboard = InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(
+                        "🇮🇳 Translated Tamil Sub (.srt)", callback_data="pick_tamil"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        "🇬🇧 English Styled Sub (.ass)", callback_data="pick_ass"
+                    )
+                ],
+            ]
+        )
+        await message.reply_text(
+            "🎯 **What subtitle do you want?**",
+            reply_markup=keyboard,
+            reply_to_message_id=message.id,
+        )
 
     return app
 

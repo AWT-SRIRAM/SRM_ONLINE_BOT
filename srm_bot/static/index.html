@@ -205,15 +205,23 @@
     function setFile(file) {
       selectedFile = file;
       if (file) {
+        const isSub = /\.(srt|ass)$/i.test(file.name);
+        if (isSub) {
+          selectedMode = "tamil";
+          modeBtns.forEach(b => b.classList.toggle("active", b.dataset.mode === "tamil"));
+        }
+        document.querySelector(".mode-group").style.display = isSub ? "none" : "grid";
         fileNameEl.textContent = `${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
         filePill.classList.add("show");
         convertBtn.disabled = false;
-        statusEl.textContent = "";
+        statusEl.textContent = isSub ? "Subtitle detected: will translate to Tamil (.srt)" : "";
         statusEl.className = "status";
       } else {
+        document.querySelector(".mode-group").style.display = "grid";
         filePill.classList.remove("show");
         convertBtn.disabled = true;
         fileInput.value = "";
+        statusEl.textContent = "";
       }
     }
 
