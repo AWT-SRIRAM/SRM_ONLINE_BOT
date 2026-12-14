@@ -13,6 +13,8 @@ except ImportError:
     GoogleTranslator = None
 
 from .config import (
+    GEMINI_API_KEY,
+    GEMINI_MODEL,
     GROQ_API_KEY,
     GROQ_LLM_MODEL,
     HF_NLLB_MODEL,
@@ -21,6 +23,9 @@ from .config import (
 )
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+GEMINI_GENERATE_URL = (
+    f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+)
 HF_INFERENCE_URL = f"https://router.huggingface.co/hf-inference/models/{HF_NLLB_MODEL}"
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 GOOGLE_MOBILE_URL = "https://translate.google.com/m"
@@ -248,6 +253,51 @@ async def _translate_groq_chunk(
     return None
 
 
+async def _translate_gemini_chunk(
+    session: aiohttp.ClientSession, chunk: list[str], src_lang: str
+) -> list[str] | None:
+    numbered = {str(idx): text for idx, text in enumerate(chunk)}
+    prompt = (
+        f"Translate the following subtitle lines from '{src_lang}' to natural, "
+        "conversational Tamil suitable for movies and anime. "
+        "Preserve line breaks (\\N) if present. "
+        "Return ONLY a JSON object mapping the exact same string indices to Tamil strings.\n\n"
+        + json.dumps(numbered, ensure_ascii=False)
+    )
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.2,
+            "responseMimeType": "application/json",
+        },
+    }
+    for attempt in range(2):
+        async with session.post(
+            GEMINI_GENERATE_URL, params={"key": GEMINI_API_KEY}, json=payload
+        ) as resp:
+            if resp.status == 429 and attempt == 0:
+                await asyncio.sleep(3.0)
+                continue
+            if resp.status != 200:
+                return None
+            data = await resp.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                return None
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            content = "".join(p.get("text", "") for p in parts)
+            parsed = _extract_json_object(content)
+            out = [str(parsed.get(str(idx), "")).strip() for idx in range(len(chunk))]
+            missing = [i for i, item in enumerate(out) if not item]
+            if len(missing) == len(chunk):
+                return None
+            if missing:
+                for i in missing:
+                    out[i] = chunk[i]
+            return out
+    return None
+
+
 async def _translate_nllb_chunk(
     session: aiohttp.ClientSession, chunk: list[str], src_lang: str
 ) -> list[str] | None:
@@ -290,12 +340,17 @@ async def translate_to_tamil(
 
     filtered = [texts[i].replace("\\N", " \n ") for i in non_empty_indices]
     unique_texts = list(dict.fromkeys(filtered))
-    batches = _chunk_by_budget(unique_texts, max_items=20, max_chars=1800)
+    use_gemini = TRANSLATE_BACKEND == "gemini" and bool(GEMINI_API_KEY)
+    batches = _chunk_by_budget(
+        unique_texts,
+        max_items=80 if use_gemini else 20,
+        max_chars=8000 if use_gemini else 1800,
+    )
     total = len(unique_texts)
     done = 0
     results_by_idx: list[list[str] | None] = [None] * len(batches)
     google_blocked = False
-    sem = asyncio.Semaphore(2 if len(batches) > 8 else 3)
+    sem = asyncio.Semaphore(3 if use_gemini else (2 if len(batches) > 8 else 3))
     timeout = aiohttp.ClientTimeout(total=120)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -306,7 +361,9 @@ async def translate_to_tamil(
 
                 # Tier 1: Configured primary backend
                 try:
-                    if TRANSLATE_BACKEND == "groq" and GROQ_API_KEY:
+                    if use_gemini:
+                        batch_out = await _translate_gemini_chunk(session, batch, src_lang)
+                    elif TRANSLATE_BACKEND == "groq" and GROQ_API_KEY:
                         batch_out = await _translate_groq_chunk(session, batch, src_lang)
                     elif TRANSLATE_BACKEND == "nllb" and HF_TOKEN:
                         batch_out = await _translate_nllb_chunk(session, batch, src_lang)
@@ -319,14 +376,21 @@ async def translate_to_tamil(
                         google_blocked = True
                     batch_out = None
 
-                # Tier 2: Groq LLM automatic fallback (skip if Groq was already Tier 1)
+                # Tier 2: Gemini automatic fallback when available
+                if batch_out is None and GEMINI_API_KEY and not use_gemini:
+                    try:
+                        batch_out = await _translate_gemini_chunk(session, batch, src_lang)
+                    except Exception:
+                        batch_out = None
+
+                # Tier 3: Groq LLM automatic fallback (skip if Groq was already Tier 1)
                 if batch_out is None and GROQ_API_KEY and TRANSLATE_BACKEND != "groq":
                     try:
                         batch_out = await _translate_groq_chunk(session, batch, src_lang)
                     except Exception:
                         batch_out = None
 
-                # Tier 3: Cloud-safe MyMemory free fallback
+                # Tier 4: Cloud-safe MyMemory free fallback
                 if batch_out is None:
                     batch_out = await _translate_mymemory_chunk(session, batch, src_lang)
 
