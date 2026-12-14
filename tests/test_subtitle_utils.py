@@ -91,12 +91,14 @@ class TestSubtitleUtils(unittest.TestCase):
             write_srt_file([(0.5, 2.5, "Immediate line")], early_path, watermark=True)
             early_cues = parse_srt(early_path)
             self.assertEqual(len(early_cues), 3)
-            self.assertEqual(early_cues[0][2], "@SRIRAM007")
+            self.assertEqual(early_cues[0][2], "The_Shadow_Society")
+            self.assertEqual(early_cues[-1][2], "SRIRAM007")
 
             write_srt_file([(8.0, 10.0, "Later line")], late_path, watermark=True)
             late_cues = parse_srt(late_path)
             self.assertEqual(len(late_cues), 3)
-            self.assertEqual(late_cues[0][2], "@SRIRAM007")
+            self.assertEqual(late_cues[0][2], "The_Shadow_Society")
+            self.assertEqual(late_cues[-1][2], "SRIRAM007")
 
     def test_write_and_parse_roundtrip(self):
         blocks = [(1.0, 3.0, "Hello world\\NSecond line")]

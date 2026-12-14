@@ -490,9 +490,7 @@ def write_srt_file(
     with open(output_path, "w", encoding="utf-8-sig") as f:
         idx = 1
         if watermark:
-            f.write(f"{idx}\n00:00:00,010 --> 00:00:03,000\n@SRIRAM007\n\n")
-            idx += 1
-            f.write(f"{idx}\n00:00:03,010 --> 00:00:06,000\nDesigned by SRIRAM S\n\n")
+            f.write(f"{idx}\n00:00:00,010 --> 00:00:03,000\nThe_Shadow_Society\n\n")
             idx += 1
 
         for start, end, clean in valid_blocks:
@@ -502,6 +500,14 @@ def write_srt_file(
                 f"{idx}\n{format_srt_timestamp(start)} --> {format_srt_timestamp(end)}\n{final_text}\n\n"
             )
             idx += 1
+
+        if watermark:
+            last_end = valid_blocks[-1][1] if valid_blocks else 3.0
+            end_start = max(3.01, last_end + 0.1)
+            end_stop = end_start + 3.0
+            f.write(
+                f"{idx}\n{format_srt_timestamp(end_start)} --> {format_srt_timestamp(end_stop)}\nSRIRAM007\n\n"
+            )
 
 
 def write_vtt_file(blocks: list[tuple[float, float, str]], output_path: str) -> None:
