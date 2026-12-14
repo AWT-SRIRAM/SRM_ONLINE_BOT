@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: srm-online-subtitle-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ASR_BACKEND
+        value: groq
+      - key: TRANSLATE_BACKEND
+        value: google
+      - key: DEFAULT_MODE
+        value: tamil
