@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SRM Subtitle Converter</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card: #131a2a;
+      --border: #232d45;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #6366f1;
+      --accent-hover: #4f46e5;
+      --success: #10b981;
+      --error: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #182238 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 460px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .header {
+      text-align: center;
+      margin-bottom: 22px;
+    }
+    .header h1 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .header p {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+    .mode-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      background: var(--bg);
+      padding: 5px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      margin-bottom: 18px;
+    }
+    .mode-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .mode-btn.active {
+      background: var(--accent);
+      color: #fff;
+    }
+    .drop-zone {
+      border: 2px dashed var(--border);
+      border-radius: 14px;
+      padding: 32px 18px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+      margin-bottom: 18px;
+    }
+    .drop-zone:hover, .drop-zone.dragover {
+      border-color: var(--accent);
+      background: rgba(99, 102, 241, 0.06);
+    }
+    .drop-icon {
+      font-size: 2rem;
+      margin-bottom: 8px;
+    }
+    .drop-title {
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+    .drop-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .file-pill {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 18px;
+      font-size: 0.85rem;
+    }
+    .file-pill.show { display: flex; }
+    .file-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 310px;
+    }
+    .clear-btn {
+      background: none;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 1rem;
+    }
+    .clear-btn:hover { color: var(--error); }
+    .submit-btn {
+      width: 100%;
+      padding: 13px;
+      border: none;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s, opacity 0.2s;
+    }
+    .submit-btn:hover:not(:disabled) { background: var(--accent-hover); }
+    .submit-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status {
+      margin-top: 14px;
+      text-align: center;
+      font-size: 0.85rem;
+      min-height: 20px;
+      color: var(--muted);
+    }
+    .status.ok { color: var(--success); }
+    .status.err { color: var(--error); }
+    input[type="file"] { display: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <h1>SRM Subtitle Converter</h1>
+      <p>Audio, Video, or Subtitle (.srt / .ass)</p>
+    </div>
+
+    <div class="mode-group">
+      <button type="button" class="mode-btn active" data-mode="tamil">Tamil (.srt)</button>
+      <button type="button" class="mode-btn" data-mode="ass">English (.ass)</button>
+    </div>
+
+    <div class="drop-zone" id="dropZone">
+      <div class="drop-icon">🎬</div>
+      <div class="drop-title">Drop file here or click to browse</div>
+      <div class="drop-sub">.mp3, .wav, .m4a, .mp4, .mkv, .srt, .ass</div>
+      <input type="file" id="fileInput" accept=".mp3,.wav,.m4a,.ogg,.flac,.aac,.mp4,.mkv,.avi,.mov,.webm,.srt,.ass" />
+    </div>
+
+    <div class="file-pill" id="filePill">
+      <span class="file-name" id="fileName"></span>
+      <button type="button" class="clear-btn" id="clearBtn" title="Remove">&times;</button>
+    </div>
+
+    <button type="button" class="submit-btn" id="convertBtn" disabled>Convert</button>
+    <div class="status" id="status"></div>
+  </div>
+
+  <script>
+    const dropZone = document.getElementById("dropZone");
+    const fileInput = document.getElementById("fileInput");
+    const filePill = document.getElementById("filePill");
+    const fileNameEl = document.getElementById("fileName");
+    const clearBtn = document.getElementById("clearBtn");
+    const convertBtn = document.getElementById("convertBtn");
+    const statusEl = document.getElementById("status");
+    const modeBtns = document.querySelectorAll(".mode-btn");
+
+    let selectedFile = null;
+    let selectedMode = "tamil";
+
+    modeBtns.forEach(btn => {
+      btn.addEventListener("click", () => {
+        modeBtns.forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        selectedMode = btn.dataset.mode;
+      });
+    });
+
+    function setFile(file) {
+      selectedFile = file;
+      if (file) {
+        fileNameEl.textContent = `${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
+        filePill.classList.add("show");
+        convertBtn.disabled = false;
+        statusEl.textContent = "";
+        statusEl.className = "status";
+      } else {
+        filePill.classList.remove("show");
+        convertBtn.disabled = true;
+        fileInput.value = "";
+      }
+    }
+
+    dropZone.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => setFile(fileInput.files[0] || null));
+    clearBtn.addEventListener("click", () => setFile(null));
+
+    dropZone.addEventListener("dragover", e => {
+      e.preventDefault();
+      dropZone.classList.add("dragover");
+    });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+    dropZone.addEventListener("drop", e => {
+      e.preventDefault();
+      dropZone.classList.remove("dragover");
+      if (e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]);
+    });
+
+    convertBtn.addEventListener("click", async () => {
+      if (!selectedFile) return;
+      convertBtn.disabled = true;
+      statusEl.className = "status";
+      statusEl.textContent = "Processing...";
+
+      const form = new FormData();
+      form.append("file", selectedFile);
+      form.append("mode", selectedMode);
+
+      try {
+        const resp = await fetch("/api/convert", { method: "POST", body: form });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({ error: resp.statusText }));
+          throw new Error(err.error || "Conversion failed");
+        }
+        const blob = await resp.blob();
+        const disp = resp.headers.get("Content-Disposition") || "";
+        const match = disp.match(/filename="([^"]+)"/);
+        const outName = match ? match[1] : `output.${selectedMode === "ass" ? "ass" : "srt"}`;
+
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = outName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+
+        statusEl.className = "status ok";
+        statusEl.textContent = `Downloaded ${outName}`;
+      } catch (e) {
+        statusEl.className = "status err";
+        statusEl.textContent = e.message;
+      } finally {
+        convertBtn.disabled = !selectedFile;
+      }
+    });
+  </script>
+</body>
+</html>
