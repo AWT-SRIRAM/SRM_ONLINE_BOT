@@ -1,0 +1,138 @@
+"""Hugging Face Gradio Space entrypoint: runs Pyrogram bot + Gradio web converter."""
+
+import asyncio
+import os
+import shutil
+import threading
+import uuid
+import gradio as gr
+
+from srm_bot.asr_engine import transcribe_audio
+from srm_bot.bot import run_bot
+from srm_bot.config import (
+    ASR_BACKEND,
+    DOWNLOAD_DIR,
+    MAX_CHARS_PER_LINE,
+)
+from srm_bot.media_utils import extract_best_audio_track, extract_embedded_subtitle_smart
+from srm_bot.subtitle_utils import (
+    apply_timing_rules,
+    create_balanced_blocks,
+    detect_subtitle_language,
+    parse_subtitle_file,
+    write_ass_file,
+    write_srt_file,
+)
+from srm_bot.translate_engine import translate_to_tamil
+
+
+def _start_telegram_bot_thread() -> None:
+    def _runner() -> None:
+        try:
+            asyncio.run(run_bot())
+        except Exception as exc:
+            print(f"Telegram bot thread stopped: {exc}")
+
+    t = threading.Thread(target=_runner, name="pyrogram-bot", daemon=True)
+    t.start()
+
+
+async def _convert_file_async(file_path: str, mode_label: str) -> str:
+    if not file_path or not os.path.exists(file_path):
+        raise gr.Error("Please upload a file first.")
+
+    upload_name = os.path.basename(file_path)
+    ext = upload_name.rsplit(".", 1)[-1].lower() if "." in upload_name else "mp4"
+    is_sub = ext in {"srt", "ass", "ssa", "vtt"}
+    mode = "tamil" if is_sub or "Tamil" in mode_label else "ass"
+
+    job_id = uuid.uuid4().hex[:10]
+    in_copy = os.path.join(DOWNLOAD_DIR, f"hf_{job_id}_{upload_name}")
+    audio_path = extracted_srt = out_path = None
+    shutil.copyfile(file_path, in_copy)
+
+    try:
+        blocks: list[tuple[float, float, str]] = []
+        detected_lang = "en"
+
+        if is_sub:
+            blocks = parse_subtitle_file(in_copy, ext)
+            sample = " ".join(b[2] for b in blocks[:25])
+            detected_lang = detect_subtitle_language(sample)
+        else:
+            if mode == "tamil" and ext in {"mp4", "mkv", "avi", "mov", "webm"}:
+                extracted_srt = os.path.join(DOWNLOAD_DIR, f"hf_{job_id}_ext.srt")
+                if await extract_embedded_subtitle_smart(in_copy, extracted_srt):
+                    blocks = parse_subtitle_file(extracted_srt, "srt")
+                    sample = " ".join(b[2] for b in blocks[:25])
+                    detected_lang = detect_subtitle_language(sample)
+
+            if not blocks:
+                use_mp3 = ASR_BACKEND in {"groq", "deepgram"}
+                audio_ext = "mp3" if use_mp3 else "wav"
+                audio_path = os.path.join(DOWNLOAD_DIR, f"hf_{job_id}_audio.{audio_ext}")
+                await extract_best_audio_track(
+                    in_copy,
+                    audio_path,
+                    prefer_english=(mode == "ass"),
+                    as_mp3=use_mp3,
+                )
+                segments, detected_lang = await transcribe_audio(
+                    audio_path,
+                    language="en" if mode == "ass" else None,
+                )
+                raw_blocks = create_balanced_blocks(
+                    segments, max_chars_per_line=MAX_CHARS_PER_LINE
+                )
+                blocks = apply_timing_rules(raw_blocks)
+
+        if not blocks:
+            raise gr.Error("No speech or subtitle text detected.")
+
+        base = os.path.splitext(upload_name)[0]
+        if mode == "ass":
+            out_path = os.path.join(DOWNLOAD_DIR, f"{base}.ass")
+            write_ass_file(blocks, out_path)
+        else:
+            texts = [t for _, _, t in blocks]
+            translated = await translate_to_tamil(texts, detected_lang)
+            tamil_blocks = [(s, e, tr) for (s, e, _), tr in zip(blocks, translated)]
+            out_path = os.path.join(DOWNLOAD_DIR, f"{base}_Tamil.srt")
+            write_srt_file(tamil_blocks, out_path, watermark=True)
+
+        return out_path
+    finally:
+        for p in (in_copy, audio_path, extracted_srt):
+            if p and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+
+def convert_sync(file_obj, mode_label: str) -> str:
+    if not file_obj:
+        raise gr.Error("Please upload an audio, video, or subtitle file.")
+    file_path = file_obj if isinstance(file_obj, str) else file_obj.name
+    return asyncio.run(_convert_file_async(file_path, mode_label))
+
+
+_start_telegram_bot_thread()
+
+with gr.Blocks(title="SRM Subtitle Converter") as demo:
+    gr.Markdown("## SRM Subtitle Converter")
+    file_in = gr.File(label="Upload Audio, Video, or Subtitle (.srt / .ass)")
+    mode_in = gr.Radio(
+        choices=["Tamil (.srt)", "English (.ass)"],
+        value="Tamil (.srt)",
+        label="Output Mode (for audio/video)",
+    )
+    btn = gr.Button("Convert", variant="primary")
+    file_out = gr.File(label="Download Subtitle")
+    btn.click(fn=convert_sync, inputs=[file_in, mode_in], outputs=file_out)
+
+if __name__ == "__main__":
+    demo.launch(
+        server_name="0.0.0.0",
+        server_port=int(os.getenv("PORT", "7860")),
+    )
