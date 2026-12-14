@@ -163,6 +163,7 @@ async def _translate_mymemory_chunk(
                     MYMEMORY_URL,
                     params={"q": line, "langpair": f"{sl}|ta"},
                     headers={"User-Agent": "SRMSubtitleBot/2.0"},
+                    timeout=aiohttp.ClientTimeout(total=6),
                 ) as resp:
                     if resp.status == 200:
                         data = await resp.json()
@@ -224,7 +225,9 @@ async def _translate_groq_chunk(
     for attempt in range(2):
         async with session.post(GROQ_CHAT_URL, json=payload, headers=headers) as resp:
             if resp.status == 429 and attempt == 0:
-                await asyncio.sleep(2.5)
+                retry_after = resp.headers.get("retry-after")
+                delay = float(retry_after) if retry_after and retry_after.replace(".", "", 1).isdigit() else 3.0
+                await asyncio.sleep(min(delay, 6.0))
                 continue
             if resp.status != 200:
                 return None
@@ -287,12 +290,12 @@ async def translate_to_tamil(
 
     filtered = [texts[i].replace("\\N", " \n ") for i in non_empty_indices]
     unique_texts = list(dict.fromkeys(filtered))
-    batches = _chunk_by_budget(unique_texts, max_items=45, max_chars=4500)
+    batches = _chunk_by_budget(unique_texts, max_items=20, max_chars=1800)
     total = len(unique_texts)
     done = 0
     results_by_idx: list[list[str] | None] = [None] * len(batches)
     google_blocked = False
-    sem = asyncio.Semaphore(3)
+    sem = asyncio.Semaphore(2 if len(batches) > 8 else 3)
     timeout = aiohttp.ClientTimeout(total=120)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -316,8 +319,8 @@ async def translate_to_tamil(
                         google_blocked = True
                     batch_out = None
 
-                # Tier 2: Groq LLM automatic fallback when available
-                if batch_out is None and GROQ_API_KEY:
+                # Tier 2: Groq LLM automatic fallback (skip if Groq was already Tier 1)
+                if batch_out is None and GROQ_API_KEY and TRANSLATE_BACKEND != "groq":
                     try:
                         batch_out = await _translate_groq_chunk(session, batch, src_lang)
                     except Exception:
