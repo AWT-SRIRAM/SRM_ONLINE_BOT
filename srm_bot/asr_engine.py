@@ -1,4 +1,4 @@
-"""Cloud (Groq Whisper API) and optional local (faster-whisper) ASR engine."""
+"""Cloud (Groq Whisper / Deepgram) and optional local (faster-whisper) ASR engine."""
 
 import asyncio
 import os
@@ -33,9 +33,13 @@ _LANG_NAME_TO_CODE = {
     "arabic": "ar",
     "hindi": "hi",
     "tamil": "ta",
+    "telugu": "te",
+    "malayalam": "ml",
+    "kannada": "kn",
 }
 
 _local_whisper_model = None
+_RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 
 
 def _normalize_lang(lang: str | None) -> str:
@@ -53,28 +57,52 @@ async def _transcribe_groq_chunk(
     offset: float,
     language: str | None,
 ) -> tuple[list[SegmentItem], str]:
-    form = aiohttp.FormData()
-    form.add_field("model", GROQ_WHISPER_MODEL)
-    form.add_field("response_format", "verbose_json")
-    form.add_field("timestamp_granularities[]", "word")
-    form.add_field("timestamp_granularities[]", "segment")
-    form.add_field("temperature", "0")
-    if language:
-        form.add_field("language", language)
+    last_error = "Groq transcription failed"
+    for attempt in range(3):
+        form = aiohttp.FormData()
+        form.add_field("model", GROQ_WHISPER_MODEL)
+        form.add_field("response_format", "verbose_json")
+        form.add_field("timestamp_granularities[]", "word")
+        form.add_field("timestamp_granularities[]", "segment")
+        form.add_field("temperature", "0")
+        if language:
+            form.add_field("language", language)
 
-    with open(chunk_path, "rb") as f:
-        form.add_field(
-            "file",
-            f,
-            filename=os.path.basename(chunk_path),
-            content_type="audio/mpeg",
-        )
-        headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
-        async with session.post(GROQ_TRANSCRIBE_URL, data=form, headers=headers) as resp:
-            if resp.status != 200:
-                body = await resp.text()
-                raise RuntimeError(f"Groq API error ({resp.status}): {body[:300]}")
-            data = await resp.json()
+        try:
+            with open(chunk_path, "rb") as f:
+                form.add_field(
+                    "file",
+                    f,
+                    filename=os.path.basename(chunk_path),
+                    content_type="audio/mpeg",
+                )
+                headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
+                async with session.post(
+                    GROQ_TRANSCRIBE_URL, data=form, headers=headers
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        break
+                    body = await resp.text()
+                    last_error = f"Groq API error ({resp.status}): {body[:260]}"
+                    if resp.status in _RETRYABLE_STATUSES and attempt < 2:
+                        retry_after = resp.headers.get("Retry-After")
+                        delay = (
+                            min(float(retry_after), 20.0)
+                            if retry_after and retry_after.replace(".", "", 1).isdigit()
+                            else (2.5 * (attempt + 1))
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    raise RuntimeError(last_error)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            last_error = f"Groq connection error: {exc}"
+            if attempt < 2:
+                await asyncio.sleep(2.5 * (attempt + 1))
+                continue
+            raise RuntimeError(last_error) from exc
+    else:
+        raise RuntimeError(last_error)
 
     detected = _normalize_lang(data.get("language") or language)
     raw_words = data.get("words") or []
@@ -90,14 +118,15 @@ async def _transcribe_groq_chunk(
             for w in raw_words
             if w.get("word", "").strip()
         ]
-        return [
-            SegmentItem(
-                text=data.get("text", ""),
-                start=words[0].start if words else offset,
-                end=words[-1].end if words else offset,
-                words=words,
-            )
-        ], detected
+        if words:
+            return [
+                SegmentItem(
+                    text=data.get("text", ""),
+                    start=words[0].start,
+                    end=words[-1].end,
+                    words=words,
+                )
+            ], detected
 
     segments = []
     for seg in raw_segments:
@@ -121,7 +150,7 @@ async def _transcribe_groq(
     if not GROQ_API_KEY:
         raise RuntimeError(
             "GROQ_API_KEY is not set. Add GROQ_API_KEY to your environment variables "
-            "(free at https://console.groq.com) or set ASR_BACKEND=local."
+            "(free at https://console.groq.com) or configure DEEPGRAM_API_KEY."
         )
 
     chunks = await split_audio_if_needed(audio_path)
@@ -153,7 +182,13 @@ def _transcribe_local_sync(
     audio_path: str, language: str | None = None
 ) -> tuple[list[SegmentItem], str]:
     global _local_whisper_model
-    from faster_whisper import WhisperModel
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        raise RuntimeError(
+            "faster-whisper is not installed. Set ASR_BACKEND=groq (recommended for free cloud) "
+            "or install faster-whisper for local transcription."
+        ) from exc
 
     if _local_whisper_model is None:
         _local_whisper_model = WhisperModel(
@@ -216,17 +251,39 @@ async def _transcribe_deepgram(
     with open(audio_path, "rb") as f:
         audio_bytes = f.read()
 
+    data = None
+    last_error = "Deepgram transcription failed"
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(
-            DEEPGRAM_LISTEN_URL, params=params, headers=headers, data=audio_bytes
-        ) as resp:
-            if resp.status != 200:
-                body = await resp.text()
-                raise RuntimeError(f"Deepgram API error ({resp.status}): {body[:300]}")
-            data = await resp.json()
+        for attempt in range(3):
+            try:
+                async with session.post(
+                    DEEPGRAM_LISTEN_URL, params=params, headers=headers, data=audio_bytes
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        break
+                    body = await resp.text()
+                    last_error = f"Deepgram API error ({resp.status}): {body[:260]}"
+                    if resp.status in _RETRYABLE_STATUSES and attempt < 2:
+                        await asyncio.sleep(2.5 * (attempt + 1))
+                        continue
+                    raise RuntimeError(last_error)
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                last_error = f"Deepgram connection error: {exc}"
+                if attempt < 2:
+                    await asyncio.sleep(2.5 * (attempt + 1))
+                    continue
+                raise RuntimeError(last_error) from exc
+
+    if not data:
+        raise RuntimeError(last_error)
 
     channels = data.get("results", {}).get("channels", [])
-    alt = channels[0]["alternatives"][0] if channels and channels[0].get("alternatives") else {}
+    alt = (
+        channels[0]["alternatives"][0]
+        if channels and channels[0].get("alternatives")
+        else {}
+    )
     detected = _normalize_lang(
         (channels[0].get("detected_language") if channels else None) or language
     )
@@ -255,9 +312,22 @@ async def _transcribe_deepgram(
 async def transcribe_audio(
     audio_path: str, language: str | None = None
 ) -> tuple[list[SegmentItem], str]:
-    """Transcribe audio using configured backend ('groq', 'deepgram', or 'local')."""
+    """Transcribe audio using configured backend with resilient fallback."""
+    if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
+        raise RuntimeError("Extracted audio file is empty. Please try another media file.")
+
     if ASR_BACKEND == "local":
         return await asyncio.to_thread(_transcribe_local_sync, audio_path, language)
     if ASR_BACKEND == "deepgram":
+        if DEEPGRAM_API_KEY:
+            return await _transcribe_deepgram(audio_path, language)
+        if GROQ_API_KEY:
+            return await _transcribe_groq(audio_path, language)
+        return await _transcribe_deepgram(audio_path, language)
+
+    # Default: groq, fallback to deepgram if only DEEPGRAM_API_KEY is configured
+    if GROQ_API_KEY:
+        return await _transcribe_groq(audio_path, language)
+    if DEEPGRAM_API_KEY:
         return await _transcribe_deepgram(audio_path, language)
     return await _transcribe_groq(audio_path, language)

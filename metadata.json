@@ -1,0 +1,5 @@
+{
+  "name": "SRM Subtitle Studio",
+  "description": "Unified Tamil (.srt) and English Styled (.ass) subtitle converter, editor, and 24/7 Telegram Bot workbench inspired by SRM_TAMIL_SUB and SRM_AUTOSUB_BOT.",
+  "requestFramePermissions": []
+}

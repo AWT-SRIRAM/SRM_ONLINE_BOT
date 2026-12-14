@@ -1,0 +1,32 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    font-family: "Plus Jakarta Sans", "Noto Sans Tamil", system-ui, -apple-system, sans-serif;
+  }
+
+  code, pre, .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+.font-tamil {
+  font-family: "Noto Sans Tamil", "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+.ass-outline-text {
+  text-shadow:
+    0 2px 5px rgba(0, 0, 0, 0.92),
+    -1.5px -1.5px 0 rgba(0, 0, 0, 0.95),
+    1.5px -1.5px 0 rgba(0, 0, 0, 0.95),
+    -1.5px 1.5px 0 rgba(0, 0, 0, 0.95),
+    1.5px 1.5px 0 rgba(0, 0, 0, 0.95);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

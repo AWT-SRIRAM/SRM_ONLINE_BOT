@@ -3,15 +3,36 @@
 import asyncio
 import json
 import os
+import shutil
+
+from .config import SUBPROCESS_TIMEOUT
+from .subtitle_utils import parse_srt
 
 
-async def _run_subprocess(*args: str) -> tuple[int, bytes, bytes]:
+def is_ffmpeg_available() -> bool:
+    """Return True if both ffmpeg and ffprobe are installed on PATH."""
+    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+
+async def _run_subprocess(
+    *args: str, timeout: int | None = SUBPROCESS_TIMEOUT
+) -> tuple[int, bytes, bytes]:
     proc = await asyncio.create_subprocess_exec(
         *args,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, stderr = await proc.communicate()
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+            await proc.communicate()
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Media processing timed out after {timeout}s. Try a shorter clip or smaller file."
+        )
     return proc.returncode or 0, stdout, stderr
 
 
@@ -23,6 +44,7 @@ async def _probe_streams(input_file: str, stream_type: str) -> list[dict]:
         "-show_entries", "stream=index,codec_name:stream_tags=language,title",
         "-of", "json",
         input_file,
+        timeout=30,
     )
     if code != 0 or not stdout:
         return []
@@ -33,38 +55,50 @@ async def _probe_streams(input_file: str, stream_type: str) -> list[dict]:
 
 
 async def extract_embedded_subtitle_smart(input_file: str, output_srt: str) -> bool:
-    """Scan embedded subtitle streams and extract an English text track (>100 lines)."""
+    """Scan embedded subtitle streams and extract the best full English text track."""
     streams = await _probe_streams(input_file, "s")
     if not streams:
         return False
 
     bitmap_codecs = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
-    candidates = []
+    candidates: list[tuple[int, int, int]] = []
     for pos, s in enumerate(streams):
-        if s.get("codec_name", "") in bitmap_codecs:
+        if s.get("codec_name", "").lower() in bitmap_codecs:
             continue
         tags = {k.lower(): str(v).lower() for k, v in (s.get("tags") or {}).items()}
         lang = tags.get("language", "")
         title = tags.get("title", "")
         is_eng = lang in {"eng", "en", "english"} or "eng" in title
-        candidates.append((0 if is_eng else 1, pos))
+        is_signs_or_forced = any(
+            kw in title for kw in ("sign", "song", "forced", "commentary")
+        )
+        # Prioritize full English dialogue tracks over signs/forced or other languages
+        priority = (0 if is_eng else 2) + (1 if is_signs_or_forced else 0)
+        candidates.append((priority, pos, 0))
 
     candidates.sort()
-    for _, pos in candidates:
+    duration = await get_audio_duration(input_file)
+    # Require enough cues relative to media length so short clips still fast-track
+    min_cues = 3 if duration <= 120 else 15
+
+    for _, pos, _ in candidates:
         temp_srt = f"{output_srt}.{pos}.tmp.srt"
         code, _, _ = await _run_subprocess(
-            "ffmpeg", "-y", "-i", input_file, "-map", f"0:s:{pos}", temp_srt
+            "ffmpeg", "-y", "-i", input_file, "-map", f"0:s:{pos}", temp_srt,
+            timeout=120,
         )
         if code == 0 and os.path.exists(temp_srt):
             try:
-                with open(temp_srt, "r", encoding="utf-8-sig", errors="replace") as f:
-                    lines = [ln for ln in f.read().splitlines() if ln.strip()]
-                if len(lines) > 100:
+                cues = parse_srt(temp_srt)
+                if len(cues) >= min_cues:
                     os.replace(temp_srt, output_srt)
                     return True
             finally:
                 if os.path.exists(temp_srt):
-                    os.remove(temp_srt)
+                    try:
+                        os.remove(temp_srt)
+                    except OSError:
+                        pass
     return False
 
 
@@ -75,9 +109,19 @@ async def extract_best_audio_track(
     as_mp3: bool = True,
 ) -> str:
     """Extract best audio track as 16kHz mono MP3 (small for API) or PCM WAV."""
+    if not is_ffmpeg_available():
+        raise RuntimeError(
+            "FFmpeg is not installed on this server. Audio/video extraction requires FFmpeg."
+        )
+
     streams = await _probe_streams(input_file, "a")
+    if not streams:
+        raise RuntimeError(
+            "No audio track found in this file. Please upload a file with audio or a subtitle file (.srt/.ass/.vtt)."
+        )
+
     map_spec = "0:a:0"
-    if streams and prefer_english:
+    if prefer_english:
         for pos, s in enumerate(streams):
             tags = {k.lower(): str(v).lower() for k, v in (s.get("tags") or {}).items()}
             lang = tags.get("language", "")
@@ -90,7 +134,7 @@ async def extract_best_audio_track(
         "ffmpeg", "-y", "-i", input_file,
         "-map", map_spec,
         "-vn",
-        "-af", "volume=2.5",
+        "-af", "volume=2.0,alimiter=limit=0.95",
         "-ar", "16000",
         "-ac", "1",
     ]
@@ -100,21 +144,21 @@ async def extract_best_audio_track(
         cmd.extend(["-c:a", "pcm_s16le", output_path])
 
     code, _, stderr = await _run_subprocess(*cmd)
-    if code != 0 or not os.path.exists(output_path):
-        raise RuntimeError(
-            f"FFmpeg audio extraction failed: {stderr.decode('utf-8', errors='replace')[-400:]}"
-        )
+    if code != 0 or not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+        err_tail = stderr.decode("utf-8", errors="replace").strip()[-300:]
+        raise RuntimeError(f"Audio extraction failed: {err_tail or 'corrupt or unsupported media'}")
     return output_path
 
 
 async def get_audio_duration(audio_path: str) -> float:
-    """Return audio duration in seconds via ffprobe."""
+    """Return media duration in seconds via ffprobe."""
     code, stdout, _ = await _run_subprocess(
         "ffprobe",
         "-v", "error",
         "-show_entries", "format=duration",
         "-of", "default=noprint_wrappers=1:nokey=1",
         audio_path,
+        timeout=30,
     )
     if code == 0 and stdout:
         try:
@@ -142,7 +186,7 @@ async def split_audio_if_needed(
     )
     if code != 0:
         raise RuntimeError(
-            f"FFmpeg audio split failed: {stderr.decode('utf-8', errors='replace')[-400:]}"
+            f"Audio splitting failed: {stderr.decode('utf-8', errors='replace')[-300:]}"
         )
 
     chunks = []

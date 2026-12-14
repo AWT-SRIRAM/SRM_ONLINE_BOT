@@ -1,8 +1,14 @@
-"""Subtitle formatting, timing, parsing, and ASS/SRT generation utilities."""
+"""Subtitle formatting, timing, parsing, and ASS/SRT/VTT generation utilities."""
 
 from dataclasses import dataclass
 import re
-from langdetect import detect
+
+try:
+    from langdetect import DetectorFactory, detect
+
+    DetectorFactory.seed = 0
+except ImportError:
+    detect = None
 
 from .config import (
     ASS_HEADER,
@@ -21,6 +27,7 @@ from .config import (
 @dataclass
 class WordItem:
     """Normalized word-level timestamp item."""
+
     word: str
     start: float
     end: float
@@ -29,6 +36,7 @@ class WordItem:
 @dataclass
 class SegmentItem:
     """Normalized segment item compatible with create_balanced_blocks."""
+
     text: str
     start: float
     end: float
@@ -59,51 +67,103 @@ def format_srt_timestamp(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
 
 
+def format_vtt_timestamp(seconds: float) -> str:
+    """Convert seconds to WebVTT timestamp HH:MM:SS.mmm."""
+    return format_srt_timestamp(seconds).replace(",", ".")
+
+
 def clean_text(text: str) -> str:
     """Strip ASS/HTML tags and normalize whitespace."""
     text = re.sub(r"\{[^}]*\}", "", text)
     text = re.sub(r"<[^>]+>", "", text)
-    text = text.replace("\\N", " ").replace("\\n", " ")
+    text = text.replace("\\N", " ").replace("\\n", " ").replace("\\h", " ")
     return " ".join(text.split())
 
 
 def is_japanese(text: str) -> bool:
-    """Check if text contains Hiragana, Katakana, or Kanji characters."""
-    return bool(re.search(r"[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]", text))
+    """Check if text contains Hiragana, Katakana, or CJK Kanji characters."""
+    return bool(re.search(r"[\u3040-\u309f\u30a0-\u30ff]", text))
 
 
 def detect_subtitle_language(text_sample: str) -> str:
-    """Detect language code from subtitle text sample."""
-    if not text_sample.strip():
+    """Detect ISO language code from subtitle text sample deterministically."""
+    sample = text_sample.strip()
+    if not sample:
         return "en"
-    if is_japanese(text_sample):
+
+    # High-confidence Unicode script detection first
+    if re.search(r"[\u0b80-\u0bff]", sample):
+        return "ta"
+    if re.search(r"[\u3040-\u309f\u30a0-\u30ff]", sample):
         return "ja"
-    try:
-        return detect(text_sample)
-    except Exception:
-        return "en"
+    if re.search(r"[\uac00-\ud7af\u1100-\u11ff]", sample):
+        return "ko"
+    if re.search(r"[\u4e00-\u9faf]", sample):
+        return "zh"
+    if re.search(r"[\u0900-\u097f]", sample):
+        return "hi"
+    if re.search(r"[\u0c00-\u0c7f]", sample):
+        return "te"
+    if re.search(r"[\u0d00-\u0d7f]", sample):
+        return "ml"
+    if re.search(r"[\u0c80-\u0cff]", sample):
+        return "kn"
+    if re.search(r"[\u0600-\u06ff]", sample):
+        return "ar"
+    if re.search(r"[\u0400-\u04ff]", sample):
+        return "ru"
+
+    if detect is not None:
+        try:
+            return detect(sample)
+        except Exception:
+            return "en"
+    return "en"
+
+
+_TIME_RE = re.compile(
+    r"^\s*(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,3}))?\s*$"
+)
+
+
+def _parse_flexible_time(ts: str) -> float:
+    """Parse SRT/VTT/ASS timestamps (HH:MM:SS,mmm | HH:MM:SS.mmm | MM:SS.mmm)."""
+    m = _TIME_RE.match(ts.strip())
+    if not m:
+        raise ValueError(f"Invalid timestamp: {ts!r}")
+    hours = int(m.group(1) or 0)
+    minutes = int(m.group(2))
+    seconds = int(m.group(3))
+    frac_str = m.group(4) or "0"
+    millis = int(frac_str.ljust(3, "0")[:3])
+    return hours * 3600 + minutes * 60 + seconds + millis / 1000.0
 
 
 def _srt_time_to_sec(ts: str) -> float:
-    h, m, s_ms = ts.strip().split(":")
-    s, ms = s_ms.split(",")
-    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+    return _parse_flexible_time(ts)
 
 
 def _ass_time_to_sec(ts: str) -> float:
     parts = ts.strip().split(":")
+    if len(parts) != 3:
+        return _parse_flexible_time(ts)
     return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
 
 
-def parse_srt(path: str) -> list[tuple[float, float, str]]:
-    """Parse an .srt file into [(start, end, text), ...]."""
-    with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
-        content = f.read()
+def parse_srt_text(content: str) -> list[tuple[float, float, str]]:
+    """Parse SRT or WebVTT text content into [(start, end, text), ...]."""
+    cleaned = content.lstrip("\ufeff").strip()
+    if cleaned.upper().startswith("WEBVTT"):
+        # Drop WEBVTT header line and optional metadata
+        parts = re.split(r"\r?\n\s*\r?\n", cleaned, maxsplit=1)
+        cleaned = parts[1] if len(parts) > 1 else ""
 
-    blocks = []
-    for raw in re.split(r"\r?\n\s*\r?\n", content.strip()):
+    blocks: list[tuple[float, float, str]] = []
+    for raw in re.split(r"\r?\n\s*\r?\n", cleaned):
         lines = [line.strip() for line in raw.splitlines() if line.strip()]
         if len(lines) < 2:
+            continue
+        if lines[0].upper().startswith(("NOTE", "STYLE", "REGION")):
             continue
         time_line = None
         text_start_idx = 0
@@ -112,13 +172,48 @@ def parse_srt(path: str) -> list[tuple[float, float, str]]:
                 time_line = line
                 text_start_idx = idx + 1
                 break
-        if not time_line:
+        if not time_line or text_start_idx >= len(lines):
             continue
         try:
-            start_str, end_str = time_line.split("-->")
-            start = _srt_time_to_sec(start_str)
-            end = _srt_time_to_sec(end_str.split()[0])
+            start_str, end_str = time_line.split("-->", 1)
+            start = _parse_flexible_time(start_str)
+            end = _parse_flexible_time(end_str.strip().split()[0])
+            if end <= start:
+                end = start + 0.5
             text = clean_text(" ".join(lines[text_start_idx:]))
+            if text:
+                blocks.append((start, end, text))
+        except Exception:
+            continue
+    return blocks
+
+
+def parse_srt(path: str) -> list[tuple[float, float, str]]:
+    """Parse an .srt file into [(start, end, text), ...]."""
+    with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+        return parse_srt_text(f.read())
+
+
+def parse_vtt(path: str) -> list[tuple[float, float, str]]:
+    """Parse a WebVTT (.vtt) file into [(start, end, text), ...]."""
+    return parse_srt(path)
+
+
+def parse_ass_text(content: str) -> list[tuple[float, float, str]]:
+    """Parse ASS/SSA content into [(start, end, text), ...]."""
+    blocks: list[tuple[float, float, str]] = []
+    for line in content.lstrip("\ufeff").splitlines():
+        if not line.startswith("Dialogue:"):
+            continue
+        parts = line.split(",", 9)
+        if len(parts) < 10:
+            continue
+        try:
+            start = _ass_time_to_sec(parts[1])
+            end = _ass_time_to_sec(parts[2])
+            if end <= start:
+                end = start + 0.5
+            text = clean_text(parts[9])
             if text:
                 blocks.append((start, end, text))
         except Exception:
@@ -128,23 +223,18 @@ def parse_srt(path: str) -> list[tuple[float, float, str]]:
 
 def parse_ass(path: str) -> list[tuple[float, float, str]]:
     """Parse an .ass/.ssa file into [(start, end, text), ...]."""
-    blocks = []
     with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
-        for line in f:
-            if not line.startswith("Dialogue:"):
-                continue
-            parts = line.split(",", 9)
-            if len(parts) < 10:
-                continue
-            try:
-                start = _ass_time_to_sec(parts[1])
-                end = _ass_time_to_sec(parts[2])
-                text = clean_text(parts[9])
-                if text:
-                    blocks.append((start, end, text))
-            except Exception:
-                continue
-    return blocks
+        return parse_ass_text(f.read())
+
+
+def parse_subtitle_file(path: str, ext: str | None = None) -> list[tuple[float, float, str]]:
+    """Auto-dispatch subtitle parser for .srt, .vtt, .ass, and .ssa files."""
+    resolved = (ext or path.rsplit(".", 1)[-1]).lower().lstrip(".")
+    if resolved in {"ass", "ssa"}:
+        return parse_ass(path)
+    if resolved == "vtt":
+        return parse_vtt(path)
+    return parse_srt(path)
 
 
 def _find_best_split(words: list[str], cpl: int = MAX_CHARS_PER_LINE) -> tuple[str, str]:
@@ -317,17 +407,22 @@ def create_balanced_blocks(
 
 
 def apply_timing_rules(
-    blocks: list[tuple[float, float, str]]
+    blocks: list[tuple[float, float, str]],
+    offset: float = SUBTITLE_OFFSET,
+    max_cps: float = MAX_CPS,
 ) -> list[tuple[float, float, str]]:
-    """Apply offset, end padding, CPS extension, min/max duration, and frame gaps."""
+    """Apply offset, end padding, CPS extension, min/max duration, and non-overlapping frame gaps."""
     if not blocks:
         return []
 
     adjusted = []
     for start, end, text in blocks:
-        s = max(0.0, start + SUBTITLE_OFFSET)
-        e = max(s + 0.1, end + SUBTITLE_OFFSET + END_PADDING)
+        s = max(0.0, start + offset)
+        e = max(s + 0.1, end + offset + END_PADDING)
         adjusted.append([s, e, text])
+
+    # Sort chronologically just in case input cues were out of order
+    adjusted.sort(key=lambda item: item[0])
 
     for i in range(len(adjusted)):
         s, e, text = adjusted[i]
@@ -337,8 +432,8 @@ def apply_timing_rules(
 
         # Extend for reading speed if needed
         dur = e - s
-        if dur > 0 and (char_count / dur) > MAX_CPS:
-            needed = char_count / MAX_CPS
+        if dur > 0 and max_cps > 0 and (char_count / dur) > max_cps:
+            needed = char_count / max_cps
             extra = min(CPS_EXTENSION_LIMIT, needed - dur)
             e += max(0.0, extra)
 
@@ -350,11 +445,16 @@ def apply_timing_rules(
         if (e - s) > MAX_DURATION:
             e = s + MAX_DURATION
 
-        # Enforce inter-block frame gap
+        # Enforce inter-block frame gap without overlapping the next block
         if next_start is not None:
             max_end = next_start - FRAME_GAP
             if e > max_end:
-                e = max(s + 0.3, max_end)
+                if max_end > s + 0.15:
+                    e = max_end
+                elif next_start > s + 0.05:
+                    e = next_start - 0.02
+                else:
+                    e = s + 0.1
 
         adjusted[i][1] = e
 
@@ -386,13 +486,38 @@ def write_srt_file(
     watermark: bool = True,
 ) -> None:
     """Write UTF-8 BOM encoded SRT file compatible with VLC and MX Player."""
+    valid_blocks = [(s, e, t.strip()) for s, e, t in blocks if t and t.strip()]
+    first_start = valid_blocks[0][0] if valid_blocks else 9999.0
+
     with open(output_path, "w", encoding="utf-8-sig") as f:
         idx = 1
         if watermark:
-            f.write("1\n00:00:00,010 --> 00:00:03,000\n@SRIRAM007\n\n")
-            f.write("2\n00:00:03,010 --> 00:00:06,000\nDesigned by SRIRAM S\n\n")
-            idx = 3
+            # Avoid overlapping with dialogue if the first cue starts immediately
+            if first_start >= 6.05:
+                f.write(f"{idx}\n00:00:00,010 --> 00:00:03,000\n@SRIRAM007\n\n")
+                idx += 1
+                f.write(f"{idx}\n00:00:03,010 --> 00:00:06,000\nDesigned by SRIRAM S\n\n")
+                idx += 1
+            elif first_start >= 2.2:
+                wm_end = format_srt_timestamp(min(3.0, first_start - 0.1))
+                f.write(
+                    f"{idx}\n00:00:00,010 --> {wm_end}\n@SRIRAM007 | Designed by SRIRAM S\n\n"
+                )
+                idx += 1
 
+        for start, end, clean in valid_blocks:
+            sanitized = clean.replace("{", "(").replace("}", ")")
+            final_text = "\n".join(sanitized.split("\\N"))
+            f.write(
+                f"{idx}\n{format_srt_timestamp(start)} --> {format_srt_timestamp(end)}\n{final_text}\n\n"
+            )
+            idx += 1
+
+
+def write_vtt_file(blocks: list[tuple[float, float, str]], output_path: str) -> None:
+    """Write WebVTT (.vtt) subtitle file."""
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write("WEBVTT\n\n")
         for start, end, text in blocks:
             clean = text.strip()
             if not clean:
@@ -400,6 +525,5 @@ def write_srt_file(
             sanitized = clean.replace("{", "(").replace("}", ")")
             final_text = "\n".join(sanitized.split("\\N"))
             f.write(
-                f"{idx}\n{format_srt_timestamp(start)} --> {format_srt_timestamp(end)}\n{final_text}\n\n"
+                f"{format_vtt_timestamp(start)} --> {format_vtt_timestamp(end)}\n{final_text}\n\n"
             )
-            idx += 1

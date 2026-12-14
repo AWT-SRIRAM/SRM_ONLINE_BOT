@@ -1,15 +1,37 @@
 """Configuration and subtitle formatting constants for SRM Online Bot."""
 
 import os
-from dotenv import load_dotenv
 
-load_dotenv()
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
 
 
-def _parse_int_list(raw: str) -> list[int]:
-    if not raw.strip():
+def _parse_int(raw: str | None, default: int) -> int:
+    if raw is None:
+        return default
+    cleaned = raw.strip()
+    if not cleaned:
+        return default
+    try:
+        return int(cleaned)
+    except ValueError:
+        return default
+
+
+def _parse_bool(raw: str | None, default: bool) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_int_list(raw: str | None) -> list[int]:
+    if not raw or not raw.strip():
         return []
-    result = []
+    result: list[int] = []
     for part in raw.split(","):
         part = part.strip()
         if part.lstrip("-").isdigit():
@@ -17,8 +39,8 @@ def _parse_int_list(raw: str) -> list[int]:
     return result
 
 
-# Telegram Credentials (required)
-API_ID = int(os.getenv("API_ID", "0"))
+# Telegram Credentials (required for Telegram bot; web server still runs without them)
+API_ID = _parse_int(os.getenv("API_ID"), 0)
 API_HASH = os.getenv("API_HASH", "").strip()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 
@@ -27,26 +49,31 @@ ALLOWED_USERS = _parse_int_list(os.getenv("ALLOWED_USERS", ""))
 
 # Cloud AI Backends
 # ASR_BACKEND: "groq" (free tier), "deepgram" ($200 free credit), or "local" (CPU faster-whisper)
-ASR_BACKEND = os.getenv("ASR_BACKEND", "groq").strip().lower()
+ASR_BACKEND = os.getenv("ASR_BACKEND", "groq").strip().lower() or "groq"
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip()
+GROQ_WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "").strip()
-DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-2").strip()
-LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small").strip()
+DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-2").strip() or "nova-2"
+LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small").strip() or "small"
 
 # TRANSLATE_BACKEND: "google" (free, no key), "nllb" (HF Inference API), or "groq" (LLM)
-TRANSLATE_BACKEND = os.getenv("TRANSLATE_BACKEND", "google").strip().lower()
-GROQ_LLM_MODEL = os.getenv("GROQ_LLM_MODEL", "llama-3.3-70b-versatile").strip()
+TRANSLATE_BACKEND = os.getenv("TRANSLATE_BACKEND", "google").strip().lower() or "google"
+GROQ_LLM_MODEL = os.getenv("GROQ_LLM_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
-HF_NLLB_MODEL = os.getenv("HF_NLLB_MODEL", "facebook/nllb-200-distilled-600M").strip()
+HF_NLLB_MODEL = os.getenv("HF_NLLB_MODEL", "facebook/nllb-200-distilled-600M").strip() or "facebook/nllb-200-distilled-600M"
 
-# Default output mode per user: "ass" (English styled .ass) or "tamil" (Tamil .srt)
+# Default output mode per user: "ask" (prompt per file), "ass" (English styled .ass), or "tamil" (Tamil .srt)
 DEFAULT_MODE = os.getenv("DEFAULT_MODE", "tamil").strip().lower()
-if DEFAULT_MODE not in ("ass", "tamil"):
+if DEFAULT_MODE not in ("ass", "tamil", "ask"):
     DEFAULT_MODE = "tamil"
 
-# Web server port for 24/7 healthchecks (Render / Koyeb / HF Spaces)
-PORT = int(os.getenv("PORT", "8000"))
+# Default watermark setting for Tamil .srt files (can be toggled per user in /settings)
+DEFAULT_WATERMARK = _parse_bool(os.getenv("DEFAULT_WATERMARK"), True)
+
+# Web server port & limits for 24/7 cloud hosting (Render / Koyeb / HF Spaces)
+PORT = _parse_int(os.getenv("PORT"), 8000)
+MAX_UPLOAD_MB = _parse_int(os.getenv("MAX_UPLOAD_MB"), 200)
+SUBPROCESS_TIMEOUT = _parse_int(os.getenv("SUBPROCESS_TIMEOUT"), 300)
 
 # Working directory for temporary media downloads
 DOWNLOAD_DIR = os.getenv("DOWNLOAD_DIR", os.path.join(os.getcwd(), "downloads"))

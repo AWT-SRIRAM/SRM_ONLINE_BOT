@@ -3,282 +3,463 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SRM Subtitle Converter</title>
+  <title>SRM Subtitle Studio — Tamil SRT & English ASS Converter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Tamil:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #0b0f19;
-      --card: #131a2a;
-      --border: #232d45;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #6366f1;
-      --accent-hover: #4f46e5;
-      --success: #10b981;
-      --error: #ef4444;
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #1d4ed8;
+      --accent-hover: #1e40af;
+      --success: #15803d;
+      --error: #b91c1c;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(circle at top, #182238 0%, var(--bg) 60%);
+      font-family: "Plus Jakarta Sans", "Noto Sans Tamil", system-ui, sans-serif;
+      background: var(--bg);
       color: var(--text);
       min-height: 100vh;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 28px;
       display: flex;
       align-items: center;
-      justify-content: center;
-      padding: 20px;
+      justify-content: space-between;
+      gap: 24px;
     }
-    .card {
-      width: 100%;
-      max-width: 460px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 28px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    .brand { font-weight: 700; font-size: 1.05rem; letter-spacing: -0.02em; white-space: nowrap; }
+    .meta-strip { font-size: 0.82rem; color: var(--muted); display: flex; gap: 10px; align-items: center; }
+    .btn {
+      border: none;
+      border-radius: 8px;
+      padding: 9px 16px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, opacity 0.15s ease;
     }
-    .header {
-      text-align: center;
-      margin-bottom: 22px;
-    }
-    .header h1 {
-      font-size: 1.35rem;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-    }
-    .header p {
-      font-size: 0.85rem;
-      color: var(--muted);
-      margin-top: 6px;
-    }
-    .mode-group {
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-secondary { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); }
+    .btn-secondary:hover { background: #e2e8f0; }
+    main {
+      max-width: 1180px;
+      margin: 28px auto;
+      padding: 0 24px 48px;
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      background: var(--bg);
-      padding: 5px;
-      border-radius: 12px;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--surface);
       border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+    }
+    h1 { font-size: 1.4rem; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 6px; }
+    .subtitle { font-size: 0.9rem; color: var(--muted); margin-bottom: 20px; line-height: 1.5; }
+    .segmented {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      background: var(--surface-alt);
+      padding: 4px;
+      border-radius: 9px;
       margin-bottom: 18px;
     }
-    .mode-btn {
+    .seg-btn {
       border: none;
       background: transparent;
       color: var(--muted);
-      padding: 10px 12px;
-      border-radius: 8px;
-      font-size: 0.88rem;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 0.84rem;
       font-weight: 600;
       cursor: pointer;
-      transition: all 0.2s ease;
     }
-    .mode-btn.active {
-      background: var(--accent);
-      color: #fff;
-    }
+    .seg-btn.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
     .drop-zone {
-      border: 2px dashed var(--border);
-      border-radius: 14px;
-      padding: 32px 18px;
+      border: 1.5px dashed #cbd5e1;
+      border-radius: 10px;
+      padding: 28px 16px;
       text-align: center;
       cursor: pointer;
-      transition: border-color 0.2s, background 0.2s;
-      margin-bottom: 18px;
+      margin-bottom: 16px;
+      transition: border-color 0.15s ease, background 0.15s ease;
     }
-    .drop-zone:hover, .drop-zone.dragover {
-      border-color: var(--accent);
-      background: rgba(99, 102, 241, 0.06);
-    }
-    .drop-icon {
-      font-size: 2rem;
-      margin-bottom: 8px;
-    }
-    .drop-title {
-      font-size: 0.95rem;
-      font-weight: 600;
-    }
-    .drop-sub {
-      font-size: 0.78rem;
-      color: var(--muted);
-      margin-top: 4px;
-    }
-    .file-pill {
+    .drop-zone:hover, .drop-zone.dragover { border-color: var(--accent); background: #eff6ff; }
+    .drop-title { font-weight: 600; font-size: 0.94rem; }
+    .drop-sub { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+    .file-row {
       display: none;
       align-items: center;
       justify-content: space-between;
-      background: var(--bg);
+      padding: 10px 12px;
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 14px;
-      margin-bottom: 18px;
+      border-radius: 8px;
+      background: var(--surface-alt);
+      margin-bottom: 16px;
       font-size: 0.85rem;
     }
-    .file-pill.show { display: flex; }
-    .file-name {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      max-width: 310px;
+    .file-row.show { display: flex; }
+    .options-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 16px;
+      font-size: 0.84rem;
     }
-    .clear-btn {
-      background: none;
-      border: none;
-      color: var(--muted);
-      cursor: pointer;
-      font-size: 1rem;
-    }
-    .clear-btn:hover { color: var(--error); }
-    .submit-btn {
+    .field label { display: block; color: var(--muted); font-size: 0.78rem; margin-bottom: 4px; }
+    .field input[type="number"] {
       width: 100%;
-      padding: 13px;
-      border: none;
-      border-radius: 12px;
-      background: var(--accent);
-      color: #fff;
-      font-size: 0.95rem;
-      font-weight: 600;
-      cursor: pointer;
-      transition: background 0.2s, opacity 0.2s;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.84rem;
     }
-    .submit-btn:hover:not(:disabled) { background: var(--accent-hover); }
-    .submit-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .status {
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.84rem;
+      margin-bottom: 16px;
+      color: var(--text);
+    }
+    .progress-wrap {
+      display: none;
       margin-top: 14px;
-      text-align: center;
-      font-size: 0.85rem;
-      min-height: 20px;
-      color: var(--muted);
     }
-    .status.ok { color: var(--success); }
-    .status.err { color: var(--error); }
+    .progress-wrap.show { display: block; }
+    .progress-bar-bg { height: 7px; background: var(--surface-alt); border-radius: 99px; overflow: hidden; margin: 6px 0; }
+    .progress-bar-fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.2s ease; }
+    .status-line { font-size: 0.84rem; color: var(--muted); margin-top: 10px; min-height: 20px; }
+    .status-line.ok { color: var(--success); }
+    .status-line.err { color: var(--error); }
+    .preview-stage {
+      background: #0b1120;
+      border-radius: 10px;
+      aspect-ratio: 16 / 9;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      align-items: center;
+      padding: 20px;
+      margin-bottom: 16px;
+      position: relative;
+      overflow: hidden;
+    }
+    .preview-caption {
+      color: #ffffff;
+      font-size: 1.15rem;
+      font-weight: 700;
+      text-align: center;
+      line-height: 1.4;
+      text-shadow: 0 2px 6px rgba(0,0,0,0.95), -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000;
+      max-width: 92%;
+      white-space: pre-line;
+    }
+    .cue-list {
+      max-height: 320px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .cue-item {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      display: grid;
+      grid-template-columns: 120px 1fr;
+      gap: 10px;
+      font-size: 0.84rem;
+    }
+    .cue-item:last-child { border-bottom: none; }
+    .cue-item:hover, .cue-item.active { background: #eff6ff; }
+    .cue-time { font-family: "JetBrains Mono", monospace; font-size: 0.76rem; color: var(--muted); }
+    .actions-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
     input[type="file"] { display: none; }
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="header">
-      <h1>SRM Subtitle Converter</h1>
-      <p>Audio, Video, or Subtitle (.srt / .ass)</p>
-    </div>
+  <header>
+    <div class="brand">SRM Subtitle Studio</div>
+    <div class="meta-strip" id="healthMeta">Checking engine...</div>
+    <button type="button" class="btn btn-primary" id="sampleBtn">Try Sample</button>
+  </header>
 
-    <div class="mode-group">
-      <button type="button" class="mode-btn active" data-mode="tamil">Tamil (.srt)</button>
-      <button type="button" class="mode-btn" data-mode="ass">English (.ass)</button>
-    </div>
+  <main>
+    <section class="panel">
+      <h1>Convert Audio, Video, or Subtitles</h1>
+      <p class="subtitle">Generate Tamil .srt or English styled .ass subtitles with balanced 2-line breaks and accurate timing rules.</p>
 
-    <div class="drop-zone" id="dropZone">
-      <div class="drop-icon">🎬</div>
-      <div class="drop-title">Drop file here or click to browse</div>
-      <div class="drop-sub">.mp3, .wav, .m4a, .mp4, .mkv, .srt, .ass</div>
-      <input type="file" id="fileInput" accept=".mp3,.wav,.m4a,.ogg,.flac,.aac,.mp4,.mkv,.avi,.mov,.webm,.srt,.ass" />
-    </div>
+      <div class="segmented" id="modeGroup">
+        <button type="button" class="seg-btn active" data-mode="tamil">Tamil (.srt)</button>
+        <button type="button" class="seg-btn" data-mode="ass">English (.ass)</button>
+        <button type="button" class="seg-btn" data-mode="srt">Clean (.srt)</button>
+      </div>
 
-    <div class="file-pill" id="filePill">
-      <span class="file-name" id="fileName"></span>
-      <button type="button" class="clear-btn" id="clearBtn" title="Remove">&times;</button>
-    </div>
+      <div class="drop-zone" id="dropZone">
+        <div class="drop-title">Drop media or subtitle file here, or click to browse</div>
+        <div class="drop-sub">.mp4, .mkv, .mp3, .wav, .m4a, .ogg, .srt, .ass, .vtt</div>
+        <input type="file" id="fileInput" accept=".mp3,.wav,.m4a,.ogg,.flac,.aac,.mp4,.mkv,.avi,.mov,.webm,.srt,.ass,.ssa,.vtt" />
+      </div>
 
-    <button type="button" class="submit-btn" id="convertBtn" disabled>Convert</button>
-    <div class="status" id="status"></div>
-  </div>
+      <div class="file-row" id="fileRow">
+        <span id="fileName"></span>
+        <button type="button" class="btn btn-secondary" id="clearBtn" style="padding:4px 10px;">Remove</button>
+      </div>
+
+      <div class="options-grid">
+        <div class="field">
+          <label for="offsetInput">Timing Offset (sec)</label>
+          <input type="number" id="offsetInput" step="0.05" value="0.12" />
+        </div>
+        <div class="field">
+          <label for="cplInput">Max Chars / Line</label>
+          <input type="number" id="cplInput" min="20" max="60" value="38" />
+        </div>
+      </div>
+
+      <label class="check-row">
+        <input type="checkbox" id="watermarkCheck" checked />
+        <span>Include @SRIRAM007 intro credit when intro space allows</span>
+      </label>
+
+      <button type="button" class="btn btn-primary" id="convertBtn" style="width:100%;" disabled>Convert Subtitle</button>
+
+      <div class="progress-wrap" id="progressWrap">
+        <div style="display:flex;justify-content:space-between;font-size:0.8rem;color:var(--muted);">
+          <span id="stageLabel">Starting...</span>
+          <span id="pctLabel" style="font-family:'JetBrains Mono',monospace;">0%</span>
+        </div>
+        <div class="progress-bar-bg"><div class="progress-bar-fill" id="progressFill"></div></div>
+      </div>
+
+      <div class="status-line" id="statusLine"></div>
+    </section>
+
+    <section class="panel">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:12px;">
+        <h2 style="font-size:1.05rem;font-weight:700;">Live Preview & Output</h2>
+        <span id="resultMeta" style="font-size:0.8rem;color:var(--muted);">No file converted yet</span>
+      </div>
+
+      <div class="preview-stage">
+        <div class="preview-caption" id="previewCaption">Upload a file or click "Try Sample" to preview subtitles here.</div>
+      </div>
+
+      <div class="cue-list" id="cueList">
+        <div style="padding:20px;text-align:center;color:var(--muted);font-size:0.84rem;">Converted subtitle lines will appear here for inspection and download.</div>
+      </div>
+
+      <div class="actions-row" id="actionsRow" style="display:none;">
+        <button type="button" class="btn btn-primary" id="downloadBtn">Download Output</button>
+        <button type="button" class="btn btn-secondary" id="exportAssBtn">Export .ass</button>
+        <button type="button" class="btn btn-secondary" id="exportVttBtn">Export .vtt</button>
+      </div>
+    </section>
+  </main>
 
   <script>
     const dropZone = document.getElementById("dropZone");
     const fileInput = document.getElementById("fileInput");
-    const filePill = document.getElementById("filePill");
+    const fileRow = document.getElementById("fileRow");
     const fileNameEl = document.getElementById("fileName");
     const clearBtn = document.getElementById("clearBtn");
     const convertBtn = document.getElementById("convertBtn");
-    const statusEl = document.getElementById("status");
-    const modeBtns = document.querySelectorAll(".mode-btn");
+    const sampleBtn = document.getElementById("sampleBtn");
+    const statusLine = document.getElementById("statusLine");
+    const progressWrap = document.getElementById("progressWrap");
+    const stageLabel = document.getElementById("stageLabel");
+    const pctLabel = document.getElementById("pctLabel");
+    const progressFill = document.getElementById("progressFill");
+    const previewCaption = document.getElementById("previewCaption");
+    const cueList = document.getElementById("cueList");
+    const resultMeta = document.getElementById("resultMeta");
+    const actionsRow = document.getElementById("actionsRow");
+    const healthMeta = document.getElementById("healthMeta");
 
     let selectedFile = null;
     let selectedMode = "tamil";
+    let currentJob = null;
 
-    modeBtns.forEach(btn => {
+    fetch("/api/health").then(r => r.json()).then(d => {
+      healthMeta.textContent = `ASR: ${d.asr_backend} · Translator: ${d.translate_backend} · Max ${d.max_upload_mb || 200} MB`;
+    }).catch(() => { healthMeta.textContent = "Ready"; });
+
+    document.querySelectorAll(".seg-btn").forEach(btn => {
       btn.addEventListener("click", () => {
-        modeBtns.forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
         selectedMode = btn.dataset.mode;
       });
     });
 
+    function fmtSec(sec) {
+      const m = Math.floor(sec / 60);
+      const s = (sec % 60).toFixed(2).padStart(5, "0");
+      return `${String(m).padStart(2, "0")}:${s}`;
+    }
+
     function setFile(file) {
       selectedFile = file;
       if (file) {
-        const isSub = /\.(srt|ass)$/i.test(file.name);
-        if (isSub) {
-          selectedMode = "tamil";
-          modeBtns.forEach(b => b.classList.toggle("active", b.dataset.mode === "tamil"));
-        }
-        document.querySelector(".mode-group").style.display = isSub ? "none" : "grid";
-        fileNameEl.textContent = `${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
-        filePill.classList.add("show");
+        fileNameEl.textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
+        fileRow.classList.add("show");
         convertBtn.disabled = false;
-        statusEl.textContent = isSub ? "Subtitle detected: will translate to Tamil (.srt)" : "";
-        statusEl.className = "status";
+        statusLine.textContent = "";
+        statusLine.className = "status-line";
       } else {
-        document.querySelector(".mode-group").style.display = "grid";
-        filePill.classList.remove("show");
+        fileRow.classList.remove("show");
         convertBtn.disabled = true;
         fileInput.value = "";
-        statusEl.textContent = "";
+      }
+    }
+
+    function renderJobResult(job) {
+      currentJob = job;
+      const cues = job.cues || [];
+      resultMeta.textContent = `${job.out_name} · ${cues.length} cues · ${(job.detected_lang || "en").toUpperCase()}`;
+      actionsRow.style.display = cues.length ? "flex" : "none";
+      cueList.innerHTML = "";
+      if (!cues.length) return;
+      previewCaption.textContent = cues[0].text;
+      cues.forEach((cue, idx) => {
+        const div = document.createElement("div");
+        div.className = "cue-item" + (idx === 0 ? " active" : "");
+        div.innerHTML = `<div class="cue-time">${fmtSec(cue.start)} - ${fmtSec(cue.end)}</div><div>${cue.text.replace(/</g, "&lt;")}</div>`;
+        div.addEventListener("click", () => {
+          document.querySelectorAll(".cue-item").forEach(el => el.classList.remove("active"));
+          div.classList.add("active");
+          previewCaption.textContent = cue.text;
+        });
+        cueList.appendChild(div);
+      });
+    }
+
+    async function pollJob(jobId) {
+      while (true) {
+        const resp = await fetch(`/api/jobs/${jobId}`);
+        const job = await resp.json();
+        stageLabel.textContent = job.stage || "Processing...";
+        pctLabel.textContent = `${job.progress || 0}%`;
+        progressFill.style.width = `${job.progress || 0}%`;
+        if (job.status === "completed") {
+          renderJobResult(job);
+          statusLine.className = "status-line ok";
+          statusLine.textContent = `Ready: ${job.out_name}`;
+          return;
+        }
+        if (job.status === "failed") {
+          throw new Error(job.error || "Conversion failed");
+        }
+        await new Promise(r => setTimeout(r, 700));
       }
     }
 
     dropZone.addEventListener("click", () => fileInput.click());
     fileInput.addEventListener("change", () => setFile(fileInput.files[0] || null));
     clearBtn.addEventListener("click", () => setFile(null));
-
-    dropZone.addEventListener("dragover", e => {
-      e.preventDefault();
-      dropZone.classList.add("dragover");
-    });
+    dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.classList.add("dragover"); });
     dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
-    dropZone.addEventListener("drop", e => {
-      e.preventDefault();
-      dropZone.classList.remove("dragover");
-      if (e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]);
-    });
+    dropZone.addEventListener("drop", e => { e.preventDefault(); dropZone.classList.remove("dragover"); if (e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]); });
 
     convertBtn.addEventListener("click", async () => {
       if (!selectedFile) return;
       convertBtn.disabled = true;
-      statusEl.className = "status";
-      statusEl.textContent = "Processing...";
-
-      const form = new FormData();
-      form.append("file", selectedFile);
-      form.append("mode", selectedMode);
-
+      progressWrap.classList.add("show");
+      statusLine.className = "status-line";
+      statusLine.textContent = "";
       try {
-        const resp = await fetch("/api/convert", { method: "POST", body: form });
-        if (!resp.ok) {
-          const err = await resp.json().catch(() => ({ error: resp.statusText }));
-          throw new Error(err.error || "Conversion failed");
-        }
-        const blob = await resp.blob();
-        const disp = resp.headers.get("Content-Disposition") || "";
-        const match = disp.match(/filename="([^"]+)"/);
-        const outName = match ? match[1] : `output.${selectedMode === "ass" ? "ass" : "srt"}`;
-
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = outName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-
-        statusEl.className = "status ok";
-        statusEl.textContent = `Downloaded ${outName}`;
+        const form = new FormData();
+        form.append("file", selectedFile);
+        form.append("mode", selectedMode);
+        form.append("offsetSec", document.getElementById("offsetInput").value);
+        form.append("maxCharsPerLine", document.getElementById("cplInput").value);
+        form.append("watermark", String(document.getElementById("watermarkCheck").checked));
+        const resp = await fetch("/api/jobs", { method: "POST", body: form });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "Upload failed");
+        await pollJob(data.id);
       } catch (e) {
-        statusEl.className = "status err";
-        statusEl.textContent = e.message;
+        statusLine.className = "status-line err";
+        statusLine.textContent = e.message;
       } finally {
         convertBtn.disabled = !selectedFile;
       }
     });
+
+    sampleBtn.addEventListener("click", async () => {
+      progressWrap.classList.add("show");
+      stageLabel.textContent = "Converting sample...";
+      pctLabel.textContent = "50%";
+      progressFill.style.width = "50%";
+      statusLine.className = "status-line";
+      statusLine.textContent = "";
+      try {
+        const resp = await fetch("/api/sample", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: selectedMode }),
+        });
+        const job = await resp.json();
+        if (!resp.ok || job.status === "failed") throw new Error(job.error || "Sample conversion failed");
+        pctLabel.textContent = "100%";
+        progressFill.style.width = "100%";
+        stageLabel.textContent = "Ready";
+        renderJobResult(job);
+        statusLine.className = "status-line ok";
+        statusLine.textContent = `Ready: ${job.out_name}`;
+      } catch (e) {
+        statusLine.className = "status-line err";
+        statusLine.textContent = e.message;
+      }
+    });
+
+    document.getElementById("downloadBtn").addEventListener("click", () => {
+      if (currentJob) window.location.href = `/api/jobs/${currentJob.id}/download`;
+    });
+
+    async function exportFormat(fmt) {
+      if (!currentJob || !currentJob.cues) return;
+      const resp = await fetch("/api/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cues: currentJob.cues,
+          format: fmt,
+          filename: currentJob.out_name || "subtitle",
+          watermark: document.getElementById("watermarkCheck").checked,
+        }),
+      });
+      if (!resp.ok) return;
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(currentJob.out_name || "subtitle").replace(/\.[^.]+$/, "")}.${fmt}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    document.getElementById("exportAssBtn").addEventListener("click", () => exportFormat("ass"));
+    document.getElementById("exportVttBtn").addEventListener("click", () => exportFormat("vtt"));
   </script>
 </body>
 </html>
