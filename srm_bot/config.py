@@ -58,7 +58,7 @@ LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small").strip() or "smal
 
 # TRANSLATE_BACKEND: "google" (free, no key), "nllb" (HF Inference API), or "groq" (LLM)
 TRANSLATE_BACKEND = os.getenv("TRANSLATE_BACKEND", "google").strip().lower() or "google"
-GROQ_LLM_MODEL = os.getenv("GROQ_LLM_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
+GROQ_LLM_MODEL = os.getenv("GROQ_LLM_MODEL", "openai/gpt-oss-20b").strip() or "llama-3.3-70b-versatile"
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 HF_NLLB_MODEL = os.getenv("HF_NLLB_MODEL", "facebook/nllb-200-distilled-600M").strip() or "facebook/nllb-200-distilled-600M"
 

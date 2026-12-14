@@ -1,6 +1,7 @@
 """Cloud Tamil translation engine (Google Translate + Groq LLM + HF NLLB + MyMemory fallback)."""
 
 import asyncio
+import html
 import json
 import re
 from typing import Awaitable, Callable
@@ -22,6 +23,7 @@ from .config import (
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 HF_INFERENCE_URL = f"https://router.huggingface.co/hf-inference/models/{HF_NLLB_MODEL}"
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"
+GOOGLE_MOBILE_URL = "https://translate.google.com/m"
 
 LANG_TO_NLLB = {
     "en": "eng_Latn",
@@ -92,43 +94,95 @@ def _chunk_by_budget(
     return batches
 
 
-def _translate_google_batch_sync(texts: list[str], src_lang: str) -> list[str]:
-    if GoogleTranslator is None:
-        raise RuntimeError("deep_translator not installed")
+_RESULT_CONTAINER_RE = re.compile(
+    r'<div[^>]*class=["\']result-container["\'][^>]*>(.*?)</div>', re.S
+)
+
+
+async def _google_mobile_request(
+    session: aiohttp.ClientSession, text: str, sl: str
+) -> str | None:
+    params = {"sl": sl, "tl": "ta", "q": text}
+    headers = {"User-Agent": "Mozilla/5.0"}
+    async with session.get(GOOGLE_MOBILE_URL, params=params, headers=headers) as resp:
+        if resp.status != 200:
+            return None
+        body = await resp.text()
+        match = _RESULT_CONTAINER_RE.search(body)
+        if not match:
+            return None
+        return html.unescape(match.group(1)).strip()
+
+
+async def _translate_google_chunk(
+    session: aiohttp.ClientSession, chunk: list[str], src_lang: str
+) -> list[str] | None:
     google_src = _normalize_google_lang(src_lang)
-    try:
-        translator = GoogleTranslator(source=google_src, target="ta")
-        results = translator.translate_batch(texts)
-    except Exception:
-        translator = GoogleTranslator(source="auto", target="ta")
-        results = translator.translate_batch(texts)
-    if not results or all(not r for r in results):
-        raise RuntimeError("Google Translate returned empty batch")
-    return [r if r else orig for r, orig in zip(results, texts)]
+    # Encode internal newlines so each subtitle entry occupies exactly one line
+    single_lines = [line.replace("\n", " [[NL]] ") for line in chunk]
+    joined = "\n".join(single_lines)
+
+    translated_joined = await _google_mobile_request(session, joined, google_src)
+    if translated_joined is None and google_src != "auto":
+        translated_joined = await _google_mobile_request(session, joined, "auto")
+
+    if translated_joined is not None:
+        split_lines = translated_joined.splitlines()
+        if len(split_lines) == len(chunk):
+            return [
+                (ln.replace("[[NL]]", "\n").strip() or orig)
+                for ln, orig in zip(split_lines, chunk)
+            ]
+
+    # Fallback: concurrent per-line async calls for this chunk only
+    sem = asyncio.Semaphore(6)
+
+    async def _one(line: str) -> str:
+        async with sem:
+            res = await _google_mobile_request(session, line, google_src)
+            return res.strip() if res else ""
+
+    per_line = await asyncio.gather(*(_one(line) for line in chunk))
+    if all(not r for r in per_line):
+        return None
+    return [r if r else orig for r, orig in zip(per_line, chunk)]
 
 
 async def _translate_mymemory_chunk(
     session: aiohttp.ClientSession, chunk: list[str], src_lang: str
 ) -> list[str]:
     sl = _normalize_mymemory_lang(src_lang)
-    out: list[str] = []
-    for line in chunk:
-        try:
-            async with session.get(
-                MYMEMORY_URL,
-                params={"q": line, "langpair": f"{sl}|ta"},
-                headers={"User-Agent": "SRMSubtitleBot/2.0"},
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    txt = (data.get("responseData") or {}).get("translatedText", "").strip()
-                    if txt and "MYMEMORY WARNING" not in txt.upper():
-                        out.append(txt)
-                        continue
-        except Exception:
-            pass
-        out.append(line)
-    return out
+    sem = asyncio.Semaphore(5)
+
+    async def _one(line: str) -> str:
+        if len(line) > 480:
+            return line
+        async with sem:
+            try:
+                async with session.get(
+                    MYMEMORY_URL,
+                    params={"q": line, "langpair": f"{sl}|ta"},
+                    headers={"User-Agent": "SRMSubtitleBot/2.0"},
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        txt = (
+                            (data.get("responseData") or {})
+                            .get("translatedText", "")
+                            .strip()
+                        )
+                        upper = txt.upper()
+                        if (
+                            txt
+                            and "MYMEMORY WARNING" not in upper
+                            and "QUERY LENGTH LIMIT" not in upper
+                        ):
+                            return txt
+            except Exception:
+                pass
+            return line
+
+    return list(await asyncio.gather(*(_one(line) for line in chunk)))
 
 
 def _extract_json_object(raw: str) -> dict:
@@ -231,48 +285,57 @@ async def translate_to_tamil(
         return texts
 
     filtered = [texts[i].replace("\\N", " \n ") for i in non_empty_indices]
-    batches = _chunk_by_budget(filtered, max_items=30, max_chars=3200)
+    batches = _chunk_by_budget(filtered, max_items=25, max_chars=2400)
     total = len(filtered)
     done = 0
-    translated_filtered: list[str] = []
+    results_by_idx: list[list[str] | None] = [None] * len(batches)
     google_blocked = False
+    sem = asyncio.Semaphore(5)
     timeout = aiohttp.ClientTimeout(total=120)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        for batch in batches:
-            batch_out: list[str] | None = None
+        async def _process_batch(idx: int, batch: list[str]) -> None:
+            nonlocal done, google_blocked
+            async with sem:
+                batch_out: list[str] | None = None
 
-            # Tier 1: Configured primary backend
-            try:
-                if TRANSLATE_BACKEND == "groq" and GROQ_API_KEY:
-                    batch_out = await _translate_groq_chunk(session, batch, src_lang)
-                elif TRANSLATE_BACKEND == "nllb" and HF_TOKEN:
-                    batch_out = await _translate_nllb_chunk(session, batch, src_lang)
-                elif not google_blocked:
-                    batch_out = await asyncio.to_thread(
-                        _translate_google_batch_sync, batch, src_lang
-                    )
-            except Exception:
-                if TRANSLATE_BACKEND == "google":
-                    google_blocked = True
-                batch_out = None
-
-            # Tier 2: Groq LLM automatic fallback when available
-            if batch_out is None and GROQ_API_KEY:
+                # Tier 1: Configured primary backend
                 try:
-                    batch_out = await _translate_groq_chunk(session, batch, src_lang)
+                    if TRANSLATE_BACKEND == "groq" and GROQ_API_KEY:
+                        batch_out = await _translate_groq_chunk(session, batch, src_lang)
+                    elif TRANSLATE_BACKEND == "nllb" and HF_TOKEN:
+                        batch_out = await _translate_nllb_chunk(session, batch, src_lang)
+                    elif not google_blocked:
+                        batch_out = await _translate_google_chunk(session, batch, src_lang)
+                        if batch_out is None:
+                            google_blocked = True
                 except Exception:
+                    if TRANSLATE_BACKEND == "google":
+                        google_blocked = True
                     batch_out = None
 
-            # Tier 3: Cloud-safe MyMemory free fallback
-            if batch_out is None:
-                batch_out = await _translate_mymemory_chunk(session, batch, src_lang)
+                # Tier 2: Groq LLM automatic fallback when available
+                if batch_out is None and GROQ_API_KEY:
+                    try:
+                        batch_out = await _translate_groq_chunk(session, batch, src_lang)
+                    except Exception:
+                        batch_out = None
 
-            translated_filtered.extend(batch_out)
-            done += len(batch)
-            if progress_cb:
-                percent = min(100, done * 100 // total)
-                await progress_cb(percent)
+                # Tier 3: Cloud-safe MyMemory free fallback
+                if batch_out is None:
+                    batch_out = await _translate_mymemory_chunk(session, batch, src_lang)
+
+                results_by_idx[idx] = batch_out
+                done += len(batch)
+                if progress_cb:
+                    percent = min(100, done * 100 // total)
+                    await progress_cb(percent)
+
+        await asyncio.gather(*(_process_batch(i, b) for i, b in enumerate(batches)))
+
+    translated_filtered = [
+        line for part in results_by_idx if part for line in part
+    ]
 
     result = list(texts)
     for idx, trans in zip(non_empty_indices, translated_filtered):
