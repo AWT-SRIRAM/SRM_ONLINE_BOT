@@ -198,7 +198,7 @@ def create_bot() -> Client:
             f"• **Max Lines/Block:** `2 lines`\n"
             f"• **Reading Speed:** `{MAX_CPS} CPS`\n"
             f"• **Duration Range:** `{MIN_DURATION}s – {MAX_DURATION}s`\n"
-            f"• **English Style:** `Trebuchet MS 24pt Italic (.ass)`\n"
+            f"• **English Style:** `Default 23pt Bold, #FFFFFF, Outline 2 (#000000 @ 204), Shadow 2 (@ 140) (.ass)`\n"
             f"• **Tamil Output:** `UTF-8 BOM (.srt)`",
             reply_markup=get_back_keyboard(),
         )
