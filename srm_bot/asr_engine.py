@@ -320,14 +320,24 @@ async def transcribe_audio(
         return await asyncio.to_thread(_transcribe_local_sync, audio_path, language)
     if ASR_BACKEND == "deepgram":
         if DEEPGRAM_API_KEY:
-            return await _transcribe_deepgram(audio_path, language)
+            try:
+                return await _transcribe_deepgram(audio_path, language)
+            except Exception:
+                if GROQ_API_KEY:
+                    return await _transcribe_groq(audio_path, language)
+                raise
         if GROQ_API_KEY:
             return await _transcribe_groq(audio_path, language)
         return await _transcribe_deepgram(audio_path, language)
 
-    # Default: groq, fallback to deepgram if only DEEPGRAM_API_KEY is configured
+    # Default: groq, with runtime fallback to deepgram if both keys are configured
     if GROQ_API_KEY:
-        return await _transcribe_groq(audio_path, language)
+        try:
+            return await _transcribe_groq(audio_path, language)
+        except Exception:
+            if DEEPGRAM_API_KEY:
+                return await _transcribe_deepgram(audio_path, language)
+            raise
     if DEEPGRAM_API_KEY:
         return await _transcribe_deepgram(audio_path, language)
     return await _transcribe_groq(audio_path, language)
