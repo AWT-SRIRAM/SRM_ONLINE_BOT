@@ -731,28 +731,9 @@ def create_bot() -> Client:
         raw_name, ext = _resolve_media_filename(message)
         pref = get_user_mode(uid)
 
-        # If user chose a fixed mode and sent a subtitle file, or wants instant Tamil translation
+        # Subtitle files (.srt / .ass / .ssa / .vtt) automatically translate to Tamil
         if ext in {"srt", "ass", "ssa", "vtt"}:
-            keyboard = InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton(
-                            "🇮🇳 Translate to Tamil (.srt)", callback_data="pick_tamil"
-                        )
-                    ],
-                    [
-                        InlineKeyboardButton(
-                            "🇬🇧 Convert to Styled English (.ass)", callback_data="pick_ass"
-                        )
-                    ],
-                    [InlineKeyboardButton("✖️ Cancel", callback_data="pick_cancel")],
-                ]
-            )
-            await message.reply_text(
-                f"📄 **Subtitle received:** `{raw_name}`\nChoose output format:",
-                reply_markup=keyboard,
-                reply_to_message_id=message.id,
-            )
+            await _process_media_message(message, "tamil")
             return
 
         # For media files, if user prefers direct mode or asks per file

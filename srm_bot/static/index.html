@@ -203,18 +203,17 @@
 
   <main>
     <section class="panel">
-      <h1>Convert Audio, Video, or Subtitles</h1>
-      <p class="subtitle">Generate Tamil .srt or English styled .ass subtitles with balanced 2-line breaks and accurate timing rules.</p>
+      <h1>Subtitle Converter</h1>
 
-      <div class="segmented" id="modeGroup">
+      <div class="segmented" id="modeGroup" style="margin-top:14px;">
         <button type="button" class="seg-btn active" data-mode="tamil">Tamil (.srt)</button>
         <button type="button" class="seg-btn" data-mode="ass">English (.ass)</button>
         <button type="button" class="seg-btn" data-mode="srt">Clean (.srt)</button>
       </div>
 
       <div class="drop-zone" id="dropZone">
-        <div class="drop-title">Drop media or subtitle file here, or click to browse</div>
-        <div class="drop-sub">.mp4, .mkv, .mp3, .wav, .m4a, .ogg, .srt, .ass, .vtt</div>
+        <div class="drop-title">Drop file or click to upload</div>
+        <div class="drop-sub">.mp4, .mkv, .mp3, .wav, .m4a, .srt, .ass</div>
         <input type="file" id="fileInput" accept=".mp3,.wav,.m4a,.ogg,.flac,.aac,.mp4,.mkv,.avi,.mov,.webm,.srt,.ass,.ssa,.vtt" />
       </div>
 
@@ -225,7 +224,7 @@
 
       <div class="options-grid">
         <div class="field">
-          <label for="offsetInput">Timing Offset (sec)</label>
+          <label for="offsetInput">Offset (sec)</label>
           <input type="number" id="offsetInput" step="0.05" value="0.12" />
         </div>
         <div class="field">
@@ -236,10 +235,10 @@
 
       <label class="check-row">
         <input type="checkbox" id="watermarkCheck" checked />
-        <span>Include @SRIRAM007 intro credit when intro space allows</span>
+        <span>Watermark (@SRIRAM007)</span>
       </label>
 
-      <button type="button" class="btn btn-primary" id="convertBtn" style="width:100%;" disabled>Convert Subtitle</button>
+      <button type="button" class="btn btn-primary" id="convertBtn" style="width:100%;" disabled>Convert</button>
 
       <div class="progress-wrap" id="progressWrap">
         <div style="display:flex;justify-content:space-between;font-size:0.8rem;color:var(--muted);">
@@ -259,12 +258,10 @@
       </div>
 
       <div class="preview-stage">
-        <div class="preview-caption" id="previewCaption">Upload a file or click "Try Sample" to preview subtitles here.</div>
+        <div class="preview-caption" id="previewCaption">Preview</div>
       </div>
 
-      <div class="cue-list" id="cueList">
-        <div style="padding:20px;text-align:center;color:var(--muted);font-size:0.84rem;">Converted subtitle lines will appear here for inspection and download.</div>
-      </div>
+      <div class="cue-list" id="cueList"></div>
 
       <div class="actions-row" id="actionsRow" style="display:none;">
         <button type="button" class="btn btn-primary" id="downloadBtn">Download Output</button>
@@ -318,11 +315,19 @@
     function setFile(file) {
       selectedFile = file;
       if (file) {
+        const isSub = /\.(srt|ass|ssa|vtt)$/i.test(file.name);
         fileNameEl.textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
         fileRow.classList.add("show");
         convertBtn.disabled = false;
         statusLine.textContent = "";
         statusLine.className = "status-line";
+        if (isSub) {
+          selectedMode = "tamil";
+          document.querySelectorAll(".seg-btn").forEach(b => {
+            b.classList.toggle("active", b.dataset.mode === "tamil");
+          });
+          convertBtn.click();
+        }
       } else {
         fileRow.classList.remove("show");
         convertBtn.disabled = true;
