@@ -640,7 +640,14 @@ async def refine_blocks_with_gemini(
     total_batches = 0
     used_model = ""
     last_err = ""
-    models = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
+    models = [
+        os.getenv("GEMINI_MODEL", "").strip(),
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+    ]
+    models = [m for i, m in enumerate(models) if m and m not in models[:i]]
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
         for start_idx in range(0, len(refined), batch_size):
