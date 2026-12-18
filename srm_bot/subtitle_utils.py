@@ -388,6 +388,71 @@ def _split_oversized_word(
     return result
 
 
+_NO_SPLIT_AFTER = {"mr.", "ms.", "mrs.", "dr.", "miss", "master", "sir", "st."}
+
+
+def protect_cue_boundaries(blocks: list[list[WordItem]]) -> list[list[WordItem]]:
+    """Shift boundary words so honorifics ('Ms. Palm') and 'Shut up' never split across cues."""
+    for i in range(len(blocks) - 1):
+        curr, nxt = blocks[i], blocks[i + 1]
+        if not curr or not nxt:
+            continue
+        last_tok = curr[-1].word.lower()
+        first_tok = nxt[0].word.lower()
+        pair_clean = (re.sub(r"[^\w]", "", last_tok), re.sub(r"[^\w]", "", first_tok))
+        if last_tok in _NO_SPLIT_AFTER or pair_clean in {("shut", "up"), ("come", "on")}:
+            if len(curr) > 1:
+                nxt.insert(0, curr.pop())
+            else:
+                curr.append(nxt.pop(0))
+    return [b for b in blocks if b]
+
+
+def format_speaker_turns(
+    block: list[WordItem],
+    hard_split_pause: float = 0.35,
+    max_line_chars: int = MAX_CHARS_PER_LINE,
+) -> list[tuple[float, float, str]]:
+    """Convert word-level speaker transitions into separate cues or Netflix '- ' dual-speaker cues."""
+    if not block:
+        return []
+    turns: list[list[WordItem]] = []
+    for w in block:
+        if (
+            not turns
+            or (w.speaker is not None and turns[-1][-1].speaker is not None and w.speaker != turns[-1][-1].speaker)
+        ):
+            turns.append([w])
+        else:
+            turns[-1].append(w)
+
+    if len(turns) == 1:
+        words_list = [w.word for w in block]
+        fl1, fl2 = _find_best_split(words_list, max_line_chars)
+        txt = f"{fl1}\\N{fl2}" if fl2 else fl1
+        return [(block[0].start, block[-1].end, txt)]
+
+    cues: list[tuple[float, float, str]] = []
+    idx = 0
+    while idx < len(turns):
+        t1 = turns[idx]
+        if idx + 1 < len(turns):
+            t2 = turns[idx + 1]
+            pause = t2[0].start - t1[-1].end
+            line1 = " ".join(w.word for w in t1).strip()
+            line2 = " ".join(w.word for w in t2).strip()
+            if pause < hard_split_pause and len(line1) <= (max_line_chars - 2) and len(line2) <= (max_line_chars - 2):
+                cues.append((t1[0].start, t2[-1].end, f"- {line1}\\N- {line2}"))
+                idx += 2
+                continue
+        words_list = [w.word for w in t1]
+        fl1, fl2 = _find_best_split(words_list, max_line_chars)
+        txt = f"{fl1}\\N{fl2}" if fl2 else fl1
+        cues.append((t1[0].start, t1[-1].end, txt))
+        idx += 1
+    return cues
+
+
 def create_balanced_blocks(
     segments: list[SegmentItem], max_chars_per_line: int = MAX_CHARS_PER_LINE
 ) -> list[tuple[float, float, str]]:
@@ -425,23 +490,11 @@ def create_balanced_blocks(
     if not all_words:
         return []
 
-    blocks: list[tuple[float, float, str]] = []
+    word_blocks: list[list[WordItem]] = []
     cur_items: list[WordItem] = []
     cur_words: list[str] = []
     cur_start: float | None = None
     cur_end: float | None = None
-
-    def _format_block(items: list[WordItem], words_list: list[str]) -> str:
-        speakers = [it.speaker for it in items if it.speaker is not None]
-        if len(speakers) == len(items) and len(set(speakers)) == 2:
-            turn_idx = next((idx for idx in range(1, len(items)) if items[idx].speaker != items[0].speaker), None)
-            if turn_idx is not None and all(it.speaker == items[0].speaker for it in items[:turn_idx]) and all(it.speaker == items[turn_idx].speaker for it in items[turn_idx:]):
-                p1 = f"- {' '.join(words_list[:turn_idx])}"
-                p2 = f"- {' '.join(words_list[turn_idx:])}"
-                if len(p1) <= max_chars_per_line and len(p2) <= max_chars_per_line:
-                    return f"{p1}\\N{p2}"
-        fl1, fl2 = _find_best_split(words_list, max_chars_per_line)
-        return f"{fl1}\\N{fl2}" if fl2 else fl1
 
     for w in all_words:
         if cur_start is None:
@@ -472,9 +525,7 @@ def create_balanced_blocks(
             or soft_clause_split
             or (prev_ended_sentence and len(joined_cur) >= 20)
         ):
-            block_text = _format_block(cur_items, cur_words)
-            if not is_hallucinated_text(block_text.replace("\\N", " ")):
-                blocks.append((cur_start, cur_end or cur_start, block_text))
+            word_blocks.append(cur_items)
             cur_items = [w]
             cur_words = [w.word]
             cur_start = w.start
@@ -484,10 +535,15 @@ def create_balanced_blocks(
             cur_words.append(w.word)
             cur_end = w.end
 
-    if cur_words and cur_start is not None:
-        block_text = _format_block(cur_items, cur_words)
-        if not is_hallucinated_text(block_text.replace("\\N", " ")):
-            blocks.append((cur_start, cur_end or cur_start, block_text))
+    if cur_items and cur_start is not None:
+        word_blocks.append(cur_items)
+
+    protected = protect_cue_boundaries(word_blocks)
+    blocks: list[tuple[float, float, str]] = []
+    for wb in protected:
+        for s_b, e_b, txt_b in format_speaker_turns(wb, hard_split_pause=0.35, max_line_chars=max_chars_per_line):
+            if not is_hallucinated_text(txt_b.replace("\\N", " ")):
+                blocks.append((s_b, e_b, txt_b))
 
     deduped: list[tuple[float, float, str]] = []
     seen_keys: set[tuple[int, int, str]] = set()
@@ -689,7 +745,7 @@ def repair_orphan_splits(
                         out.append((s, ne, f"{l1}\\N{l2}" if l2 else l1))
                         i += 2
                         continue
-                elif 0.6 < gap <= 1.5:
+                elif 0.6 < gap <= 1.5 or (len(words) == 1 and gap > 1.5):
                     text = f"{text.rstrip()}..."
         out.append((s, e, text))
         i += 1
@@ -1020,13 +1076,15 @@ async def refine_blocks_with_gemini(
             prompt = (
                 f"You are a senior Netflix subtitle editor. "
                 f"{f'{ctx_prefix}. ' if ctx_prefix else ''}"
-                "Fix ASR errors, proper nouns, punctuation, and capitalization in the edit cues. "
+                "Fix ASR errors, US English spelling/capitalization (e.g. Chimera Ant(s), Master Knov, Killua, Gon Freecss, Grudge and Dread), and punctuation in the edit cues. "
+                "DEEPGRAM RULES: Deepgram never outputs exclamation marks (!), so restore natural '!' on shouted, angry, urgent, or excited anime dialogue (e.g. 'Protect Gon!', 'Run away!', 'Shut up!', 'Why, you!', 'You brat!'). "
+                "Add trailing '...' on incomplete cut-off clauses (e.g. 'I will...', 'Because...', 'So how...', 'Wait right there, you...'). "
                 "PHONETIC RULE: Only replace a misspelled proper noun or lore word with one that sounds phonetically similar to the ASR word "
-                "(e.g. Lumi->Illumi, Kewa->Killua, Kinoa->Killua, God->Gon, Home->Palm, hand->ant, Phaeton->Feitan, Finks->Phinks); "
+                "(e.g. Lumi->Illumi, Kewa->Killua, Kinoa->Killua, God->Gon, Home->Palm, hand->ant, No again->Knov again, Not that->Not bad, Phaeton->Feitan, Finks->Phinks); "
                 "NEVER replace a word that is already a valid character name (e.g. Gon, Killua, Kite, Palm, Knov) with a different character's name, and never map Kinoa->Gon. "
                 'STRICTLY 1-to-1 per ID: NEVER fold words from cue N+1 into cue N and clear N+1. '
                 "Never delete a separate speaker's reaction/question inside a cue (e.g. preserve 'Did he say precious?') and never drop a sentence subject like 'I'. "
-                'If two speakers exchange rapid lines in one cue, format as "- Line 1\\n- Line 2", and preserve existing leading "- " speaker prefixes verbatim. '
+                'If two speakers exchange rapid Q&A/interruption lines in one cue (e.g. "Are you sure? Yeah. It\'s worth a lot.", "That\'s what. Well, knock it off.", "something happen? Not really."), format as "- Line 1\\n- Line 2", and ALWAYS preserve existing leading "- " speaker prefixes verbatim. '
                 'Set text to "" ONLY for pure ASR hallucinations, untranslated foreign song noise, or exact duplicates. '
                 f"Keep normal cues verbatim; for cues with condense:true, MUST trim filler/redundant words to stay <=20 CPS, but NEVER delete trailing words that connect grammatically to the next ID (e.g. before 'to normal.'). Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
                 'Return ONLY a JSON array of {"id": number, "text": string}.\n'

@@ -47,6 +47,22 @@ _LANG_NAME_TO_CODE = {
 _local_whisper_model = None
 _last_asr_status = ""
 _last_deepgram_arch = "latest"
+_last_deepgram_spk = 0
+_last_deepgram_turns = 0
+
+
+def _summarize_diarization(words: list[WordItem]) -> tuple[int, int]:
+    """Return (unique_speaker_count, speaker_turn_count) from parsed WordItems."""
+    speakers = {w.speaker for w in words if w.speaker is not None}
+    turns = 0
+    prev_spk = None
+    for w in words:
+        if w.speaker is None:
+            continue
+        if prev_spk is not None and w.speaker != prev_spk:
+            turns += 1
+        prev_spk = w.speaker
+    return len(speakers), turns
 
 
 def get_last_asr_status() -> str:
@@ -253,7 +269,7 @@ async def _transcribe_deepgram(
         "diarize_model": "latest",
     }
     if language:
-        params["language"] = language
+        params["language"] = "en-US" if language.lower() == "en" else language
     else:
         params["detect_language"] = "true"
 
@@ -312,11 +328,12 @@ async def _transcribe_deepgram(
         for w in raw_words
         if (w.get("punctuated_word") or w.get("word", "")).strip()
     ]
-    global _last_deepgram_arch
+    global _last_deepgram_arch, _last_deepgram_spk, _last_deepgram_turns
     _last_deepgram_arch = (
         data.get("metadata", {}).get("diarize_info", {}).get("arch")
         or "latest"
     )
+    _last_deepgram_spk, _last_deepgram_turns = _summarize_diarization(words)
     if not words:
         return [], detected
     return [
@@ -506,7 +523,10 @@ async def transcribe_audio(
                 if not DEEPGRAM_API_KEY:
                     raise RuntimeError("no DEEPGRAM_API_KEY")
                 segments, detected = await _transcribe_deepgram(audio_path, language)
-                chosen_tag = f"deepgram (diarize={_last_deepgram_arch})"
+                chosen_tag = (
+                    f"deepgram (diarize={_last_deepgram_arch}, "
+                    f"spk={_last_deepgram_spk}, turns={_last_deepgram_turns})"
+                )
             elif provider == "groq":
                 if not GROQ_API_KEY:
                     raise RuntimeError("no GROQ_API_KEY")
