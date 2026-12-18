@@ -708,10 +708,14 @@ async def refine_blocks_with_gemini(
                 {"id": i, "text": refined[i][2].replace("\\N", " ")}
                 for i in range(ctx_start, start_idx)
             ]
-            edit_cues = [
-                {"id": i, "text": refined[i][2].replace("\\N", " ")}
-                for i in range(start_idx, end_idx)
-            ]
+            edit_cues = []
+            for i in range(start_idx, end_idx):
+                txt_clean = refined[i][2].replace("\\N", " ")
+                dur_i = max(0.1, refined[i][1] - refined[i][0])
+                obj = {"id": i, "text": txt_clean}
+                if (len(txt_clean) / dur_i) > 20.0:
+                    obj["condense"] = True
+                edit_cues.append(obj)
             prompt = (
                 f"You are a senior Netflix subtitle editor. "
                 f"{f'Media context: {media_context}. ' if media_context else ''}"
@@ -720,9 +724,10 @@ async def refine_blocks_with_gemini(
                 "(e.g. Lumi->Illumi, Kewa->Killua, God->Gon, Home->Palm, hand->ant, Phaeton->Feitan, Finks->Phinks); "
                 "never substitute a different character just because they are in the same scene. "
                 'STRICTLY 1-to-1 per ID: NEVER fold words from cue N+1 into cue N and clear N+1. '
+                "Never delete a separate speaker's reaction/question inside a cue (e.g. preserve 'Did he say precious?') and never drop a sentence subject like 'I'. "
                 'If two speakers exchange rapid lines in one cue, format as "- Line 1\\n- Line 2". '
                 'Set text to "" ONLY for pure ASR hallucinations, untranslated foreign song noise, or exact duplicates. '
-                f"Condense filler if >20 CPS. Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
+                f"Keep normal cues verbatim; ONLY trim filler words on cues with condense:true to bring them <=20 CPS. Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
                 'Return ONLY a JSON array of {"id": number, "text": string}.\n'
                 + (f"Read-only context:\n{json.dumps(ctx_cues)}\n" if ctx_cues else "")
                 + f"Edit these cues:\n{json.dumps(edit_cues)}"
