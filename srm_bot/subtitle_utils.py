@@ -806,10 +806,12 @@ def apply_top_positioning(
 
 
 _ASS_ALLOWED_TAG_RE = re.compile(r"(\{\\(?:an8|i1|i0)\})")
+_STRAY_OVERRIDE_TAG_RE = re.compile(r"(?:\{|\\?\(\s*)\\q\d+(?:\}|\s*\))", re.I)
 
 
 def _sanitize_ass_text(text: str) -> str:
-    """Escape stray braces while preserving {\\an8}, {\\i1}, and {\\i0}, fixing unclosed italics."""
+    """Escape stray braces while preserving {\\an8}, {\\i1}, and {\\i0}, stripping (\\q1)/{\\q1} & fixing unclosed italics."""
+    text = _STRAY_OVERRIDE_TAG_RE.sub("", text)
     parts = _ASS_ALLOWED_TAG_RE.split(text)
     cleaned = "".join(
         p if _ASS_ALLOWED_TAG_RE.fullmatch(p) else p.replace("{", "(").replace("}", ")")
@@ -1067,9 +1069,8 @@ async def condense_over_cps_with_gemini(
                                     cid = item.get("id")
                                     nt = str(item.get("text", "")).strip()
                                     if isinstance(cid, int) and 0 <= cid < len(out) and nt:
-                                        prev_t = out[cid - 1][2] if cid > 0 else ""
-                                        next_t = out[cid + 1][2] if cid + 1 < len(out) else ""
-                                        if (prev_t and is_echo_duplicate(prev_t, nt)) or (next_t and is_echo_duplicate(next_t, nt)):
+                                        orig_plain = re.sub(r"\{[^}]*\}", "", out[cid][2]).replace("\\N", " ")
+                                        if len(re.sub(r"\{[^}]*\}", "", nt)) >= len(orig_plain):
                                             continue
                                         has_top = out[cid][2].startswith("{\\an8}")
                                         has_italic = "{\\i1}" in out[cid][2]

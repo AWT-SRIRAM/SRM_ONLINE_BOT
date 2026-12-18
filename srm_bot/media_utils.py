@@ -215,23 +215,24 @@ def _boxes_overlap_significantly(boxes_a, boxes_b, min_iou: float = 0.5) -> list
 
 
 def get_sign_scan_timestamps(shot_cuts: list[float], video_dur: float = 1500.0) -> list[tuple[float, float, int]]:
-    """Combine FFmpeg shot cuts (skipping 0-85s OP credits on full episodes) with a 2.0s post-OP sweep."""
-    intervals: list[tuple[float, float, int]] = []
-    min_cut_start = 85.0 if video_dur >= 180.0 else 0.0
-    for i in range(len(shot_cuts) - 1):
-        if shot_cuts[i] >= min_cut_start and (shot_cuts[i + 1] - shot_cuts[i]) >= 1.5:
-            intervals.append((shot_cuts[i], shot_cuts[i + 1], 4))
-    if len(intervals) > 35:
-        step = len(intervals) / 35.0
-        intervals = [intervals[int(i * step)] for i in range(35)]
-
+    """Prioritize 90s-140s post-OP title-card sweep first, then remaining shot cuts (>=85s on full eps)."""
+    post_op: list[tuple[float, float, int]] = []
     win_start, win_end = 90.0, min(140.0, video_dur)
     t = win_start
     while t + 2.0 <= win_end:
-        intervals.append((t, t + 2.0, 6))
+        post_op.append((t, t + 2.0, 6))
         t += 2.0
-    intervals.sort(key=lambda x: x[0])
-    return intervals
+
+    later: list[tuple[float, float, int]] = []
+    min_cut_start = 85.0 if video_dur >= 180.0 else 0.0
+    for i in range(len(shot_cuts) - 1):
+        if shot_cuts[i] >= min_cut_start and (shot_cuts[i + 1] - shot_cuts[i]) >= 1.5:
+            later.append((shot_cuts[i], shot_cuts[i + 1], 4))
+    if len(later) > 35:
+        step = len(later) / 35.0
+        later = [later[int(i * step)] for i in range(35)]
+
+    return post_op + later
 
 
 def _extract_static_signs_sync(

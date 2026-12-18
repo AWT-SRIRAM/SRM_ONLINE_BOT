@@ -105,12 +105,15 @@ class TestDeepgramQC(unittest.TestCase):
             self.assertIn("Dialogue: 1,0:00:01.00,0:00:03.00,Signs,,0,0,0,,Tri-Orb Hotel", txt)
             self.assertEqual(_sanitize_ass_text("{\\i1}Lock your doors.{\\i1}"), "{\\i1}Lock your doors.{\\i0}")
             self.assertEqual(_sanitize_ass_text("{\\i1}Lock your doors."), "{\\i1}Lock your doors.{\\i0}")
+            self.assertEqual(_sanitize_ass_text("{\\i1}(\\q1)It's Knuckle.{\\i0}"), "{\\i1}It's Knuckle.{\\i0}")
+            self.assertEqual(_sanitize_ass_text("{\\i1}{\\q1}Hello?{\\i0}"), "{\\i1}Hello?{\\i0}")
             self.assertEqual(
                 _normalize_dual_speaker("Where is he? -Captain, above you!"),
                 "- Where is he?\\N- Captain, above you!",
             )
             scans = get_sign_scan_timestamps([10.0, 25.0, 100.0, 110.0], video_dur=200.0)
             self.assertFalse(any(x[0] < 85.0 for x in scans))
+            self.assertEqual(scans[0][0], 90.0)
             post_op = [x for x in scans if 90.0 <= x[0] < 140.0 and x[2] == 6]
             self.assertTrue(len(post_op) >= 24)
             self.assertTrue(bool(_CREDIT_SIGN_RE.match("Animation Production: Madhouse")))
