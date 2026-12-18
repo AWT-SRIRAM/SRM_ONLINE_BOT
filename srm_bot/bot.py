@@ -637,7 +637,7 @@ def create_bot() -> Client:
                                 blocks = snap_blocks_to_scene_cuts(blocks, scene_cuts)
                         blocks = extend_cps_into_silence(blocks, scene_cuts)
                         if scene_cuts and ext in {"mp4", "mkv", "avi", "mov", "webm"}:
-                            occupied = await detect_bottom_text_intervals(dl_path, scene_cuts)
+                            occupied = await detect_bottom_text_intervals(dl_path, scene_cuts, blocks)
                             if occupied:
                                 blocks = apply_top_positioning(blocks, occupied)
                         out_path = os.path.join(

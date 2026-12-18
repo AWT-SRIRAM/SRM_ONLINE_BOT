@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import time
 
 from .config import SUBPROCESS_TIMEOUT
 from .subtitle_utils import parse_srt
@@ -43,9 +44,14 @@ async def detect_scene_cuts(video_path: str) -> list[float]:
 _rapidocr_engine = None
 
 
-def _detect_bottom_text_sync(video_path: str, shot_cuts: list[float]) -> list[tuple[float, float]]:
-    """Sample 1 frame 0.5s after each shot cut and run detection-only RapidOCR on bottom 22%."""
+def _detect_bottom_text_sync(
+    video_path: str,
+    shot_cuts: list[float],
+    blocks: list[tuple[float, float, str]] | None = None,
+) -> list[tuple[float, float]]:
+    """Sample 1 frame 0.5s after dialogue-bearing shot cuts and run detection-only RapidOCR on bottom 22%."""
     global _rapidocr_engine
+    t0 = time.monotonic()
     try:
         import cv2
         from rapidocr import RapidOCR
@@ -62,24 +68,44 @@ def _detect_bottom_text_sync(video_path: str, shot_cuts: list[float]) -> list[tu
     if not cap.isOpened():
         return []
 
-    intervals: list[tuple[float, float]] = []
+    raw_intervals: list[tuple[float, float]] = []
     if shot_cuts:
-        if shot_cuts[0] >= 0.8:
-            intervals.append((0.0, shot_cuts[0]))
+        if shot_cuts[0] >= 1.2:
+            raw_intervals.append((0.0, shot_cuts[0]))
         for i in range(len(shot_cuts) - 1):
-            if shot_cuts[i + 1] - shot_cuts[i] >= 0.8:
-                intervals.append((shot_cuts[i], shot_cuts[i + 1]))
-        intervals.append((shot_cuts[-1], shot_cuts[-1] + 90.0))
+            if shot_cuts[i + 1] - shot_cuts[i] >= 1.2:
+                raw_intervals.append((shot_cuts[i], shot_cuts[i + 1]))
+        raw_intervals.append((shot_cuts[-1], shot_cuts[-1] + 90.0))
+
+    # Only scan scenes that actually overlap a dialogue cue (and cap at 60 keyframes)
+    if blocks:
+        intervals = [
+            (s_i, e_i)
+            for s_i, e_i in raw_intervals
+            if any(bs < e_i and be > s_i for bs, be, _ in blocks)
+        ]
+    else:
+        intervals = raw_intervals
+    if len(intervals) > 60:
+        step = len(intervals) / 60.0
+        intervals = [intervals[int(i * step)] for i in range(60)]
 
     occupied: list[tuple[float, float]] = []
     try:
         for start_s, end_s in intervals:
+            if time.monotonic() - t0 > 25.0:
+                break
             cap.set(cv2.CAP_PROP_POS_MSEC, (start_s + 0.5) * 1000.0)
             ok, frame = cap.read()
             if not ok or frame is None:
                 continue
-            h = frame.shape[0]
+            h, w = frame.shape[:2]
             bottom_strip = frame[int(h * 0.78):, :]
+            if w > 640:
+                scale = 640.0 / w
+                bottom_strip = cv2.resize(
+                    bottom_strip, (640, max(32, int(bottom_strip.shape[0] * scale)))
+                )
             out = _rapidocr_engine(bottom_strip, use_det=True, use_cls=False, use_rec=False)
             boxes = getattr(out, "boxes", None)
             if boxes is None or len(boxes) == 0:
@@ -97,12 +123,20 @@ def _detect_bottom_text_sync(video_path: str, shot_cuts: list[float]) -> list[tu
 
 
 async def detect_bottom_text_intervals(
-    video_path: str, shot_cuts: list[float]
+    video_path: str,
+    shot_cuts: list[float],
+    blocks: list[tuple[float, float, str]] | None = None,
 ) -> list[tuple[float, float]]:
-    """Run detection-only RapidOCR across scene keyframes in a worker thread."""
+    """Run detection-only RapidOCR across scene keyframes with a 35s hard timeout."""
     if not shot_cuts or not os.path.exists(video_path):
         return []
-    return await asyncio.to_thread(_detect_bottom_text_sync, video_path, shot_cuts)
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_detect_bottom_text_sync, video_path, shot_cuts, blocks),
+            timeout=35.0,
+        )
+    except Exception:
+        return []
 
 
 def is_ffmpeg_available() -> bool:

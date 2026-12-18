@@ -108,7 +108,7 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
         if mode == "ass":
             blocks = extend_cps_into_silence(blocks, scene_cuts)
             if scene_cuts and ext in {"mp4", "mkv", "avi", "mov", "webm"}:
-                occupied = await detect_bottom_text_intervals(in_copy, scene_cuts)
+                occupied = await detect_bottom_text_intervals(in_copy, scene_cuts, blocks)
                 if occupied:
                     blocks = apply_top_positioning(blocks, occupied)
 
