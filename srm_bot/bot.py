@@ -42,6 +42,7 @@ from .subtitle_utils import (
     create_balanced_blocks,
     detect_subtitle_language,
     parse_subtitle_file,
+    refine_blocks_with_gemini,
     write_ass_file,
     write_srt_file,
 )
@@ -618,10 +619,16 @@ def create_bot() -> Client:
 
                     if mode == "ass":
                         display_out = f"{safe_stem}.ass"
+                        gemini_status = None
+                        if not is_sub_input:
+                            blocks, gemini_status = await refine_blocks_with_gemini(
+                                blocks, media_context=file_name, max_chars_per_line=MAX_CHARS_PER_LINE
+                            )
+                            blocks = apply_timing_rules(blocks)
                         out_path = os.path.join(
                             DOWNLOAD_DIR, f"{safe_stem}_{message.id}.ass"
                         )
-                        write_ass_file(blocks, out_path)
+                        write_ass_file(blocks, out_path, status_comment=gemini_status)
                         elapsed_s = time.time() - job_start
                         caption = (
                             f"📄 **{display_out}**\n"
