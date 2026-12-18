@@ -38,7 +38,7 @@ def audit_ass_cues(blocks: list[tuple[float, float, str]]) -> dict:
         if not (0.833 <= dur <= 7.0):
             dur_fails.append(i)
         if cps > 20.05:
-            cps_fails.append((i, round(cps, 2), max(8, int(dur * 20.0))))
+            cps_fails.append((i, round(cps, 2), max(8, int(dur * 19.2))))
         if i > 0 and (s - blocks[i - 1][1]) < 0.079:
             gap_fails.append(i)
         if _INLINE_DASH_RE.search(clean):

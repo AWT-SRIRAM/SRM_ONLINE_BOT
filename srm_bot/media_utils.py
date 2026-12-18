@@ -215,10 +215,11 @@ def _boxes_overlap_significantly(boxes_a, boxes_b, min_iou: float = 0.5) -> list
 
 
 def get_sign_scan_timestamps(shot_cuts: list[float], video_dur: float = 1500.0) -> list[tuple[float, float, int]]:
-    """Combine FFmpeg shot cuts (max_boxes=4) with a 1.5s post-OP sweep (80s-140s, max_boxes=6)."""
+    """Combine FFmpeg shot cuts (skipping 0-85s OP credits on full episodes) with a 2.0s post-OP sweep."""
     intervals: list[tuple[float, float, int]] = []
+    min_cut_start = 85.0 if video_dur >= 180.0 else 0.0
     for i in range(len(shot_cuts) - 1):
-        if (shot_cuts[i + 1] - shot_cuts[i]) >= 1.5:
+        if shot_cuts[i] >= min_cut_start and (shot_cuts[i + 1] - shot_cuts[i]) >= 1.5:
             intervals.append((shot_cuts[i], shot_cuts[i + 1], 4))
     if len(intervals) > 35:
         step = len(intervals) / 35.0

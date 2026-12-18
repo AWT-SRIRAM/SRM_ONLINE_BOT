@@ -8,6 +8,7 @@ from srm_bot.asr_engine import _summarize_diarization
 from srm_bot.media_utils import get_sign_scan_timestamps, is_valid_sign_frame
 from srm_bot.qc_audit import audit_ass_cues, format_audit_comment
 from srm_bot.subtitle_utils import (
+    _CREDIT_SIGN_RE,
     WordItem,
     _normalize_dual_speaker,
     _sanitize_ass_text,
@@ -108,9 +109,12 @@ class TestDeepgramQC(unittest.TestCase):
                 _normalize_dual_speaker("Where is he? -Captain, above you!"),
                 "- Where is he?\\N- Captain, above you!",
             )
-            scans = get_sign_scan_timestamps([10.0, 25.0], video_dur=200.0)
+            scans = get_sign_scan_timestamps([10.0, 25.0, 100.0, 110.0], video_dur=200.0)
+            self.assertFalse(any(x[0] < 85.0 for x in scans))
             post_op = [x for x in scans if 90.0 <= x[0] < 140.0 and x[2] == 6]
             self.assertTrue(len(post_op) >= 24)
+            self.assertTrue(bool(_CREDIT_SIGN_RE.match("Animation Production: Madhouse")))
+            self.assertFalse(bool(_CREDIT_SIGN_RE.match("Friend × and × Departure")))
             self.assertTrue(is_echo_duplicate("Look, we have to call Knuckle", "Call Knuckle to change our spot") is False)
             self.assertTrue(is_echo_duplicate("She's gonna stab you in the back!", "She's gonna stab you in the back."))
             san = sanitize_after_gemini([(0.0, 2.0, "chimera ants are strong.")], ["Chimera Ants"])

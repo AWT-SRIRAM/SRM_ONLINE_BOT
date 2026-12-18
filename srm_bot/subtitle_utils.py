@@ -1092,6 +1092,13 @@ async def condense_over_cps_with_gemini(
     return out
 
 
+_CREDIT_SIGN_RE = re.compile(
+    r"^(?:Animation Production|Creative Producer|Executive Producer|Producer|Director|Series Composition|"
+    r"Character Design|Music|Original Work|Cast|Screenplay|Art Director|Sound Director|Storyboard|Episode Director)\s*:",
+    re.I,
+)
+
+
 async def translate_sign_events_with_gemini(
     sign_events: list[tuple[float, float, str]],
     media_context: str = "",
@@ -1161,8 +1168,12 @@ async def translate_sign_events_with_gemini(
     out: list[tuple[float, float, str]] = []
     for s, e, raw_txt in sign_events:
         idx = unique_raw.index(raw_txt) if raw_txt in unique_raw else -1
-        en = trans_map.get(idx, "")
-        if en:
+        en = trans_map.get(idx, "").strip()
+        if not en or _CREDIT_SIGN_RE.match(en):
+            continue
+        if out and out[-1][2] == en and (s - out[-1][1]) <= 0.5:
+            out[-1] = (out[-1][0], max(out[-1][1], e), en)
+        else:
             out.append((s, e, en))
     return out
 
