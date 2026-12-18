@@ -1019,9 +1019,7 @@ async def condense_over_cps_with_gemini(
     items = [
         {
             "id": idx,
-            "prev_text": re.sub(r"\{[^}]*\}", "", blocks[idx - 1][2]).replace("\\N", " ") if idx > 0 else "",
             "text": re.sub(r"\{[^}]*\}", "", blocks[idx][2]).replace("\\N", " "),
-            "next_text": re.sub(r"\{[^}]*\}", "", blocks[idx + 1][2]).replace("\\N", " ") if idx + 1 < len(blocks) else "",
             "max_chars": max_c,
         }
         for idx, _, max_c in cps_fails
@@ -1032,7 +1030,7 @@ async def condense_over_cps_with_gemini(
 
     prompt = (
         "Condense each subtitle cue strictly to <= max_chars characters while keeping core meaning and grammar. "
-        "Rewrite ONLY the target cue; NEVER copy or duplicate phrases from prev_text or next_text into the target cue. "
+        "Do NOT invent or add new context not present in text. "
         'Return ONLY a JSON array of {"id": number, "text": string}.\n'
         f"Cues:\n{json.dumps(items)}"
     )
@@ -1118,7 +1116,9 @@ async def translate_sign_events_with_gemini(
     prompt = (
         f"Translate these Japanese anime on-screen signs/title cards into concise English (<= 42 chars). "
         f"{f'Media: {media_context}. ' if media_context else ''}"
-        'Return ONLY a JSON array of {"id": number, "text": string}. Set text to "" if pure noise/untranslatable.\n'
+        'Set text to "" for opening/ending staff credits (e.g. Director, Producer, Animation Production, Music, Original Work, Cast) or noise; '
+        'translate ONLY episode title cards, location signs, and story text. '
+        'Return ONLY a JSON array of {"id": number, "text": string}.\n'
         f"Signs:\n{json.dumps(payload_items, ensure_ascii=False)}"
     )
     trans_map: dict[int, str] = {}

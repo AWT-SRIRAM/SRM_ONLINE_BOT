@@ -109,8 +109,8 @@ class TestDeepgramQC(unittest.TestCase):
                 "- Where is he?\\N- Captain, above you!",
             )
             scans = get_sign_scan_timestamps([10.0, 25.0], video_dur=200.0)
-            post_op = [x for x in scans if 80.0 <= x[0] < 140.0 and x[2] == 6]
-            self.assertTrue(len(post_op) >= 35)
+            post_op = [x for x in scans if 90.0 <= x[0] < 140.0 and x[2] == 6]
+            self.assertTrue(len(post_op) >= 24)
             self.assertTrue(is_echo_duplicate("Look, we have to call Knuckle", "Call Knuckle to change our spot") is False)
             self.assertTrue(is_echo_duplicate("She's gonna stab you in the back!", "She's gonna stab you in the back."))
             san = sanitize_after_gemini([(0.0, 2.0, "chimera ants are strong.")], ["Chimera Ants"])

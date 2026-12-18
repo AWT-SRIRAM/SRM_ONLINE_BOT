@@ -224,11 +224,11 @@ def get_sign_scan_timestamps(shot_cuts: list[float], video_dur: float = 1500.0) 
         step = len(intervals) / 35.0
         intervals = [intervals[int(i * step)] for i in range(35)]
 
-    win_start, win_end = 80.0, min(140.0, video_dur)
+    win_start, win_end = 90.0, min(140.0, video_dur)
     t = win_start
-    while t + 1.5 <= win_end:
-        intervals.append((t, t + 1.5, 6))
-        t += 1.5
+    while t + 2.0 <= win_end:
+        intervals.append((t, t + 2.0, 6))
+        t += 2.0
     intervals.sort(key=lambda x: x[0])
     return intervals
 
