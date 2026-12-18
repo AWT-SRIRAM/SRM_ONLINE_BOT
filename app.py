@@ -14,13 +14,14 @@ from srm_bot.config import (
     DOWNLOAD_DIR,
     MAX_CHARS_PER_LINE,
 )
-from srm_bot.media_utils import extract_best_audio_track, extract_embedded_subtitle_smart
+from srm_bot.media_utils import detect_scene_cuts, extract_best_audio_track, extract_embedded_subtitle_smart
 from srm_bot.subtitle_utils import (
     apply_timing_rules,
     create_balanced_blocks,
     detect_subtitle_language,
     parse_subtitle_file,
     refine_blocks_with_gemini,
+    snap_blocks_to_scene_cuts,
     write_ass_file,
     write_srt_file,
 )
@@ -96,6 +97,11 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
                 blocks, media_context=upload_name, max_chars_per_line=MAX_CHARS_PER_LINE
             )
             blocks = apply_timing_rules(blocks)
+
+        if ext in {"mp4", "mkv", "avi", "mov", "webm"}:
+            scene_cuts = await detect_scene_cuts(in_copy)
+            if scene_cuts:
+                blocks = snap_blocks_to_scene_cuts(blocks, scene_cuts)
 
         base = os.path.splitext(upload_name)[0]
         if mode == "ass":

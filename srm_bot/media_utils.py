@@ -3,10 +3,41 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 
 from .config import SUBPROCESS_TIMEOUT
 from .subtitle_utils import parse_srt
+
+
+async def detect_scene_cuts(video_path: str) -> list[float]:
+    """Detect hard camera shot-cut timestamps (seconds) via FFmpeg scene filter."""
+    if not is_ffmpeg_available() or not os.path.exists(video_path):
+        return []
+    try:
+        _, _, stderr = await _run_subprocess(
+            "ffmpeg",
+            "-hide_banner",
+            "-i",
+            video_path,
+            "-an",
+            "-vf",
+            "scale=160:-1,select='gt(scene,0.35)',showinfo",
+            "-f",
+            "null",
+            "-",
+            timeout=25,
+        )
+    except Exception:
+        return []
+    cuts: list[float] = []
+    for line in stderr.decode("utf-8", errors="replace").splitlines():
+        m = re.search(r"pts_time:([0-9]+(?:\.[0-9]+)?)", line)
+        if m:
+            sec = float(m.group(1))
+            if sec > 0.1:
+                cuts.append(sec)
+    return cuts
 
 
 def is_ffmpeg_available() -> bool:

@@ -563,6 +563,30 @@ def apply_timing_rules(
     return [(s, e, text) for s, e, text in adjusted]
 
 
+def snap_blocks_to_scene_cuts(
+    blocks: list[tuple[float, float, str]], cuts: list[float]
+) -> list[tuple[float, float, str]]:
+    """Snap cue boundaries within 180ms of a shot cut to maintain 83ms (2-frame) clearance."""
+    if not blocks or not cuts:
+        return blocks
+    clearance = 0.083
+    window = 0.18
+    snapped: list[tuple[float, float, str]] = []
+    for s, e, text in blocks:
+        ns, ne = s, e
+        for cut in cuts:
+            if abs(ns - cut) <= window and ns < cut + clearance:
+                cand = cut + clearance
+                if cand + MIN_DURATION * 0.5 < ne:
+                    ns = cand
+            if abs(ne - cut) <= window and ne > cut - clearance:
+                cand = cut - clearance
+                if cand > ns + MIN_DURATION * 0.5:
+                    ne = cand
+        snapped.append((ns, max(ne, ns + 0.1), text))
+    return snapped
+
+
 def write_ass_file(
     blocks: list[tuple[float, float, str]],
     output_path: str,
