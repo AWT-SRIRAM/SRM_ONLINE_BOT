@@ -577,11 +577,11 @@ def snap_blocks_to_scene_cuts(
         for cut in cuts:
             if abs(ns - cut) <= window and ns < cut + clearance:
                 cand = cut + clearance
-                if cand + MIN_DURATION * 0.5 < ne:
+                if ne - cand >= MIN_DURATION:
                     ns = cand
             if abs(ne - cut) <= window and ne > cut - clearance:
                 cand = cut - clearance
-                if cand > ns + MIN_DURATION * 0.5:
+                if cand - ns >= MIN_DURATION:
                     ne = cand
         snapped.append((ns, max(ne, ns + 0.1), text))
     return snapped
@@ -700,16 +700,15 @@ async def refine_blocks_with_gemini(
     import asyncio
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
-        for start_idx in range(0, len(refined), batch_size):
-            total_batches += 1
-            end_idx = min(start_idx + batch_size, len(refined))
-            ctx_start = max(0, start_idx - overlap)
+        async def _process_range(s_idx: int, e_idx: int) -> None:
+            nonlocal applied_batches, total_batches, used_model, last_err
+            ctx_start = max(0, s_idx - overlap)
             ctx_cues = [
                 {"id": i, "text": refined[i][2].replace("\\N", " ")}
-                for i in range(ctx_start, start_idx)
+                for i in range(ctx_start, s_idx)
             ]
             edit_cues = []
-            for i in range(start_idx, end_idx):
+            for i in range(s_idx, e_idx):
                 txt_clean = refined[i][2].replace("\\N", " ")
                 dur_i = max(0.1, refined[i][1] - refined[i][0])
                 obj = {"id": i, "text": txt_clean}
@@ -727,7 +726,7 @@ async def refine_blocks_with_gemini(
                 "Never delete a separate speaker's reaction/question inside a cue (e.g. preserve 'Did he say precious?') and never drop a sentence subject like 'I'. "
                 'If two speakers exchange rapid lines in one cue, format as "- Line 1\\n- Line 2". '
                 'Set text to "" ONLY for pure ASR hallucinations, untranslated foreign song noise, or exact duplicates. '
-                f"Keep normal cues verbatim; ONLY trim filler words on cues with condense:true to bring them <=20 CPS. Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
+                f"Keep normal cues verbatim; ONLY trim filler words on cues with condense:true to bring them <=20 CPS, and keep grammatical continuity if a sentence continues into the next ID. Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
                 'Return ONLY a JSON array of {"id": number, "text": string}.\n'
                 + (f"Read-only context:\n{json.dumps(ctx_cues)}\n" if ctx_cues else "")
                 + f"Edit these cues:\n{json.dumps(edit_cues)}"
@@ -769,7 +768,7 @@ async def refine_blocks_with_gemini(
                                                 cid = int(item.get("id", -1))
                                             except (TypeError, ValueError):
                                                 continue
-                                            if start_idx <= cid < end_idx:
+                                            if s_idx <= cid < e_idx:
                                                 mp[cid] = str(item.get("text", "")).strip()
                                         if mp:
                                             updated_map = mp
@@ -795,8 +794,9 @@ async def refine_blocks_with_gemini(
                     break
 
             if updated_map is not None:
+                total_batches += 1
                 applied_batches += 1
-                for i in range(start_idx, end_idx):
+                for i in range(s_idx, e_idx):
                     if i not in updated_map:
                         continue
                     nt = updated_map[i]
@@ -813,7 +813,7 @@ async def refine_blocks_with_gemini(
                             nt = single
                         refined[i] = (refined[i][0], refined[i][1], nt)
                 # Preserve end timestamp if Gemini folded cue i+1 into cue i
-                for i in range(start_idx, end_idx - 1):
+                for i in range(s_idx, e_idx - 1):
                     if (
                         refined[i][2].strip()
                         and not refined[i + 1][2].strip()
@@ -821,6 +821,16 @@ async def refine_blocks_with_gemini(
                         and len(refined[i][2]) > len(blocks[i][2]) + 8
                     ):
                         refined[i] = (refined[i][0], max(refined[i][1], refined[i + 1][1]), refined[i][2])
+            elif (e_idx - s_idx) > 25:
+                mid = (s_idx + e_idx) // 2
+                await _process_range(s_idx, mid)
+                await _process_range(mid, e_idx)
+            else:
+                total_batches += 1
+
+        for start_idx in range(0, len(refined), batch_size):
+            end_idx = min(start_idx + batch_size, len(refined))
+            await _process_range(start_idx, end_idx)
 
     out = [(s, e, t) for s, e, t in refined if t.strip()]
     status = (
