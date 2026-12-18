@@ -651,25 +651,11 @@ async def refine_blocks_with_gemini(
 ) -> tuple[list[tuple[float, float, str]], str]:
     """ID-locked 70-cue Gemini editorial polish pass; returns (polished_blocks, status_comment)."""
     if not blocks:
-        deduped: list[tuple[float, float, str]] = []
-    seen_keys: set[tuple[int, int, str]] = set()
-    for s, e, t in blocks:
-        key = (int(round(s * 50)), int(round(e * 50)), " ".join(t.split()).lower())
-        if key not in seen_keys:
-            seen_keys.add(key)
-            deduped.append((s, e, t))
-    return deduped, "Gemini: SKIPPED (no cues)"
+        return blocks, "Gemini: SKIPPED (no cues)"
     raw_keys = os.getenv("GEMINI_API_KEY", "").strip()
     keys = [k.strip() for k in re.split(r"[,;\s]+", raw_keys) if k.strip()]
     if not keys:
-        deduped: list[tuple[float, float, str]] = []
-    seen_keys: set[tuple[int, int, str]] = set()
-    for s, e, t in blocks:
-        key = (int(round(s * 50)), int(round(e * 50)), " ".join(t.split()).lower())
-        if key not in seen_keys:
-            seen_keys.add(key)
-            deduped.append((s, e, t))
-    return deduped, "Gemini: SKIPPED (no GEMINI_API_KEY)"
+        return blocks, "Gemini: SKIPPED (no GEMINI_API_KEY)"
 
     refined = list(blocks)
     batch_size = 70
