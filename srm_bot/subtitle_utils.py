@@ -692,8 +692,12 @@ async def refine_blocks_with_gemini(
                 f"You are a senior Netflix subtitle editor. "
                 f"{f'Media context: {media_context}. ' if media_context else ''}"
                 "Fix ASR errors, proper nouns, punctuation, and capitalization in the edit cues. "
+                "PHONETIC RULE: Only replace a misspelled proper noun or lore word with one that sounds phonetically similar to the ASR word "
+                "(e.g. Lumi->Illumi, Kewa->Killua, God->Gon, Home->Palm, hand->ant, Phaeton->Feitan, Finks->Phinks); "
+                "never substitute a different character just because they are in the same scene. "
+                'STRICTLY 1-to-1 per ID: NEVER fold words from cue N+1 into cue N and clear N+1. '
                 'If two speakers exchange rapid lines in one cue, format as "- Line 1\\n- Line 2". '
-                'Set text to "" for pure ASR hallucinations/loops or repeated screams. '
+                'Set text to "" ONLY for pure ASR hallucinations, untranslated foreign song noise, or exact duplicates. '
                 f"Condense filler if >20 CPS. Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
                 'Return ONLY a JSON array of {"id": number, "text": string}.\n'
                 + (f"Read-only context:\n{json.dumps(ctx_cues)}\n" if ctx_cues else "")
@@ -779,6 +783,15 @@ async def refine_blocks_with_gemini(
                         else:
                             nt = single
                         refined[i] = (refined[i][0], refined[i][1], nt)
+                # Preserve end timestamp if Gemini folded cue i+1 into cue i
+                for i in range(start_idx, end_idx - 1):
+                    if (
+                        refined[i][2].strip()
+                        and not refined[i + 1][2].strip()
+                        and (refined[i + 1][0] - refined[i][1]) <= 1.5
+                        and len(refined[i][2]) > len(blocks[i][2]) + 8
+                    ):
+                        refined[i] = (refined[i][0], max(refined[i][1], refined[i + 1][1]), refined[i][2])
 
     out = [(s, e, t) for s, e, t in refined if t.strip()]
     status = (
