@@ -115,7 +115,9 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
         base = os.path.splitext(upload_name)[0]
         if mode == "ass":
             out_path = os.path.join(DOWNLOAD_DIR, f"{base}.ass")
-            write_ass_file(blocks, out_path, status_comment=gemini_status)
+            asr_note = "ASR: deepgram (diarize=latest)" if ASR_BACKEND == "deepgram" else f"ASR: {ASR_BACKEND}"
+            full_status = f"{asr_note} | {gemini_status}" if gemini_status else asr_note
+            write_ass_file(blocks, out_path, status_comment=full_status)
         else:
             texts = [t for _, _, t in blocks]
             translated = await translate_to_tamil(texts, detected_lang)

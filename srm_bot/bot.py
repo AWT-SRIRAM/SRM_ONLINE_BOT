@@ -643,7 +643,9 @@ def create_bot() -> Client:
                         out_path = os.path.join(
                             DOWNLOAD_DIR, f"{safe_stem}_{message.id}.ass"
                         )
-                        write_ass_file(blocks, out_path, status_comment=gemini_status)
+                        asr_note = "ASR: deepgram (diarize=latest)" if ASR_BACKEND == "deepgram" else f"ASR: {ASR_BACKEND}"
+                        full_status = f"{asr_note} | {gemini_status}" if gemini_status else asr_note
+                        write_ass_file(blocks, out_path, status_comment=full_status)
                         elapsed_s = time.time() - job_start
                         caption = (
                             f"📄 **{display_out}**\n"

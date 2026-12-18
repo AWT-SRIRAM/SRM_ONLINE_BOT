@@ -112,8 +112,15 @@ def _detect_bottom_text_sync(
                 continue
             scores = getattr(out, "scores", None)
             if scores is not None and len(scores) > 0:
-                if not any(float(sc) >= 0.5 for sc in scores):
+                if not any(float(sc) >= 0.62 for sc in scores):
                     continue
+            # Require at least one box >= 10px tall so tiny glowing particles don't trigger
+            try:
+                has_text_box = any((max(pt[1] for pt in b) - min(pt[1] for pt in b)) >= 10.0 for b in boxes)
+                if not has_text_box:
+                    continue
+            except Exception:
+                pass
             occupied.append((start_s, end_s))
     except Exception:
         return occupied

@@ -812,7 +812,7 @@ async def refine_blocks_with_gemini(
                 "Fix ASR errors, proper nouns, punctuation, and capitalization in the edit cues. "
                 "PHONETIC RULE: Only replace a misspelled proper noun or lore word with one that sounds phonetically similar to the ASR word "
                 "(e.g. Lumi->Illumi, Kewa->Killua, God->Gon, Home->Palm, hand->ant, Phaeton->Feitan, Finks->Phinks); "
-                "never substitute a different character just because they are in the same scene. "
+                "NEVER replace a word that is already a valid character name (e.g. Gon, Killua, Kite, Palm, Knov) with a different character's name. "
                 'STRICTLY 1-to-1 per ID: NEVER fold words from cue N+1 into cue N and clear N+1. '
                 "Never delete a separate speaker's reaction/question inside a cue (e.g. preserve 'Did he say precious?') and never drop a sentence subject like 'I'. "
                 'If two speakers exchange rapid lines in one cue, format as "- Line 1\\n- Line 2". '
