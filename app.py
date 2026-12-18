@@ -138,7 +138,10 @@ except Exception:
 _start_telegram_bot_thread()
 
 with gr.Blocks(title="SRM Subtitle Converter") as demo:
-    gr.Markdown("## SRM Subtitle Converter")
+    gr.Markdown(
+        "## SRM Subtitle Converter\n"
+        "**Last Updated:** `2026-12-18 17:12 IST` • *Netflix TTSG + 300Hz–3400Hz VAD + Gemini Polish*"
+    )
     file_in = gr.File(label="Upload Audio, Video, or Subtitle (.srt / .ass)")
     mode_in = gr.Radio(
         choices=["Tamil (.srt)", "English (.ass)"],

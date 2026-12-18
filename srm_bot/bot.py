@@ -260,7 +260,8 @@ def build_start_text(user_id: int) -> str:
         "Unified 24/7 Cloud Edition combining `SRM_AUTOSUB_BOT` + `SRM_TAMIL_SUB`.\n\n"
         f"🎯 **Default Mode:** {mode_desc}\n\n"
         "📤 **Send any video, audio, voice note, or `.srt` / `.ass` / `.vtt` file to begin.**\n"
-        "Tap the mode button below or use `/mode` to cycle defaults."
+        "Tap the mode button below or use `/mode` to cycle defaults.\n\n"
+        "🕒 **Last Updated:** `2026-12-18 17:12 IST` *(Netflix TTSG + VAD + Gemini)*"
     )
 
 
