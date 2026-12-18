@@ -40,14 +40,18 @@ from .media_utils import (
     extract_embedded_subtitle_smart,
     is_ffmpeg_available,
 )
+from .qc_audit import audit_ass_cues, format_audit_comment
 from .subtitle_utils import (
     apply_timing_rules,
     apply_top_positioning,
+    borrow_lead_in_and_snap_starts,
+    condense_over_cps_with_gemini,
     create_balanced_blocks,
     extend_cps_into_silence,
     detect_subtitle_language,
     parse_subtitle_file,
     refine_blocks_with_gemini,
+    repair_orphan_splits,
     snap_blocks_to_scene_cuts,
     write_ass_file,
     write_srt_file,
@@ -647,6 +651,7 @@ def create_bot() -> Client:
                         display_out = f"{safe_stem}.ass"
                         gemini_status = None
                         if source_method == "transcribed":
+                            blocks = repair_orphan_splits(blocks, max_chars_per_line=MAX_CHARS_PER_LINE)
                             blocks, gemini_status = await refine_blocks_with_gemini(
                                 blocks, media_context=raw_name, max_chars_per_line=MAX_CHARS_PER_LINE
                             )
@@ -657,6 +662,12 @@ def create_bot() -> Client:
                             if scene_cuts:
                                 blocks = snap_blocks_to_scene_cuts(blocks, scene_cuts)
                         blocks = extend_cps_into_silence(blocks, scene_cuts)
+                        blocks = borrow_lead_in_and_snap_starts(blocks, scene_cuts, max_lead_in=0.12)
+                        audit_pre = audit_ass_cues(blocks)
+                        if audit_pre["cps_fails"]:
+                            blocks = await condense_over_cps_with_gemini(
+                                blocks, audit_pre["cps_fails"], max_chars_per_line=MAX_CHARS_PER_LINE
+                            )
                         if scene_cuts and ext in {"mp4", "mkv", "avi", "mov", "webm"}:
                             occupied = await detect_bottom_text_intervals(dl_path, scene_cuts, blocks)
                             if occupied:
@@ -665,7 +676,8 @@ def create_bot() -> Client:
                             DOWNLOAD_DIR, f"{safe_stem}_{message.id}.ass"
                         )
                         asr_note = get_last_asr_status() if source_method == "transcribed" else "ASR: embedded"
-                        full_status = f"{asr_note} | {gemini_status}" if gemini_status else asr_note
+                        qc_note = format_audit_comment(audit_ass_cues(blocks))
+                        full_status = " | ".join(x for x in (asr_note, gemini_status, qc_note) if x)
                         write_ass_file(blocks, out_path, status_comment=full_status)
                         if source_method == "transcribed" and audio_hash:
                             save_cached_ass(audio_hash, out_path)

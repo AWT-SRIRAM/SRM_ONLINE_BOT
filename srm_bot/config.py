@@ -56,9 +56,10 @@ DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-3").strip() or "nova-3"
 DEEPGRAM_ENABLE_KEYTERMS = _parse_bool(os.getenv("DEEPGRAM_ENABLE_KEYTERMS"), False)
 _DEFAULT_ASR = "deepgram" if DEEPGRAM_API_KEY else "groq"
 ASR_BACKEND = os.getenv("ASR_BACKEND", _DEFAULT_ASR).strip().lower() or _DEFAULT_ASR
+_DEFAULT_ORDER = "local,groq,deepgram" if os.getenv("ASR_BACKEND", "").strip().lower() == "local" else ("deepgram,groq,local" if DEEPGRAM_API_KEY else "groq,local")
 ASR_PROVIDER_ORDER = [
     p.strip().lower()
-    for p in os.getenv("ASR_PROVIDER_ORDER", f"{ASR_BACKEND},groq,local").split(",")
+    for p in os.getenv("ASR_PROVIDER_ORDER", _DEFAULT_ORDER).split(",")
     if p.strip()
 ]
 ASR_PROVIDER_ORDER = [p for i, p in enumerate(ASR_PROVIDER_ORDER) if p not in ASR_PROVIDER_ORDER[:i]]

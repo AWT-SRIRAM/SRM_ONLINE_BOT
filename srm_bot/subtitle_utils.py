@@ -659,6 +659,81 @@ def extend_cps_into_silence(
     return extended
 
 
+def repair_orphan_splits(
+    blocks: list[tuple[float, float, str]], max_chars_per_line: int = MAX_CHARS_PER_LINE
+) -> list[tuple[float, float, str]]:
+    """Merge <=0.6s orphan splits into next lowercase continuation; add '...' for 0.6s-1.5s pauses."""
+    if len(blocks) < 2:
+        return blocks
+    out: list[tuple[float, float, str]] = []
+    i = 0
+    while i < len(blocks):
+        s, e, text = blocks[i]
+        plain = text.replace("\\N", " ").strip()
+        words = plain.split()
+        is_hanging = (
+            not _CJK_RE.search(plain)
+            and 1 <= len(words) <= 2
+            and not plain.endswith((".", "!", "?", "...", "…", "-"))
+            and not plain.startswith("- ")
+        )
+        if is_hanging and i + 1 < len(blocks):
+            ns, ne, ntext = blocks[i + 1]
+            nplain = ntext.replace("\\N", " ").strip()
+            gap = ns - e
+            if nplain and nplain[0].islower():
+                if gap <= 0.6 and (ne - s) <= MAX_DURATION:
+                    merged = f"{plain} {nplain}"
+                    if len(merged) <= min(72, max_chars_per_line * 2):
+                        l1, l2 = _find_best_split(merged.split(), max_chars_per_line)
+                        out.append((s, ne, f"{l1}\\N{l2}" if l2 else l1))
+                        i += 2
+                        continue
+                elif 0.6 < gap <= 1.5:
+                    text = f"{text.rstrip()}..."
+        out.append((s, e, text))
+        i += 1
+    return out
+
+
+def borrow_lead_in_and_snap_starts(
+    blocks: list[tuple[float, float, str]],
+    cuts: list[float] | None = None,
+    max_lead_in: float = 0.12,
+) -> list[tuple[float, float, str]]:
+    """Borrow up to 0.12s leading silence for >20 CPS cues and snap near-cut starts (<=0.25s) onto cuts."""
+    if not blocks:
+        return blocks
+    cuts = cuts or []
+    res: list[tuple[float, float, str]] = []
+    for i, (s, e, text) in enumerate(blocks):
+        prev_end = res[-1][1] if res else 0.0
+        plain = re.sub(r"\{[^}]*\}", "", text).replace("\\N", " ")
+        dur = e - s
+        cps = len(plain) / dur if dur > 0 else 999.0
+
+        if cps > MAX_CPS:
+            needed = (len(plain) / MAX_CPS) - dur
+            prior_cuts = [c for c in cuts if c <= s]
+            floor_s = max(prev_end + FRAME_GAP, prior_cuts[-1] if prior_cuts else 0.0)
+            available = max(0.0, s - floor_s)
+            shift = min(needed, max_lead_in, available)
+            if shift > 0.0:
+                s = round(s - shift, 2)
+
+        for cut in cuts:
+            delta = cut - s
+            if 0.0 < delta <= 0.25:
+                new_dur = e - cut
+                new_cps = len(plain) / new_dur if new_dur > 0 else 999.0
+                if new_dur >= MIN_DURATION and new_cps <= MAX_CPS:
+                    s = round(cut, 2)
+                break
+
+        res.append((s, e, text))
+    return res
+
+
 def apply_top_positioning(
     blocks: list[tuple[float, float, str]], occupied: list[tuple[float, float]]
 ) -> list[tuple[float, float, str]]:
@@ -759,6 +834,140 @@ def write_vtt_file(blocks: list[tuple[float, float, str]], output_path: str) -> 
             )
 
 
+async def _generate_episode_glossary(
+    blocks: list[tuple[float, float, str]],
+    media_context: str,
+    keys: list[str],
+    models: list[str],
+    session: aiohttp.ClientSession,
+) -> str:
+    """1-call dynamic episode glossary from filename + first 30 cues (returns '' on low confidence)."""
+    sample = " | ".join(b[2].replace("\\N", " ") for b in blocks[:30])[:1600]
+    prompt = (
+        f"Filename: {media_context or 'unknown'}. First cues: {sample}\n"
+        'Identify the show/episode if confident and return ONLY JSON: '
+        '{"show": string|null, "terms": [string], "next_episode_title": string|null}. '
+        'If unsure of the show/episode, return {"show": null, "terms": [], "next_episode_title": null}.'
+    )
+    for key in keys[:1]:
+        for model_name in models[:2]:
+            gen_cfg: dict = {"responseMimeType": "application/json"}
+            if model_name.startswith("gemini-2.5"):
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+            try:
+                async with session.post(
+                    url,
+                    json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen_cfg},
+                ) as resp:
+                    if 200 <= resp.status < 300:
+                        data = await resp.json()
+                        raw = (
+                            data.get("candidates", [{}])[0]
+                            .get("content", {})
+                            .get("parts", [{}])[0]
+                            .get("text", "")
+                            .strip()
+                        )
+                        raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.I).strip()
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict) and parsed.get("show"):
+                            terms = [str(t).strip() for t in (parsed.get("terms") or []) if str(t).strip()][:20]
+                            nxt = parsed.get("next_episode_title")
+                            parts = [f"Show: {parsed['show']}"]
+                            if terms:
+                                parts.append(f"Glossary: {', '.join(terms)}")
+                            if nxt:
+                                parts.append(f"Next episode title: {nxt}")
+                            return ". ".join(parts)
+            except Exception:
+                continue
+    return ""
+
+
+async def condense_over_cps_with_gemini(
+    blocks: list[tuple[float, float, str]],
+    cps_fails: list[tuple[int, float, int]],
+    max_chars_per_line: int = MAX_CHARS_PER_LINE,
+) -> list[tuple[float, float, str]]:
+    """Micro 2nd-pass Gemini condense ONLY on cues still >20.05 CPS with explicit max_chars."""
+    if not blocks or not cps_fails:
+        return blocks
+    raw_keys = os.getenv("GEMINI_API_KEY", "").strip()
+    keys = [k.strip() for k in re.split(r"[,;\s]+", raw_keys) if k.strip()]
+    if not keys:
+        return blocks
+
+    models = [
+        os.getenv("GEMINI_MODEL", "").strip(),
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+    ]
+    models = [m for i, m in enumerate(models) if m and m not in models[:i]]
+    items = [
+        {"id": idx, "text": re.sub(r"\{[^}]*\}", "", blocks[idx][2]).replace("\\N", " "), "max_chars": max_c}
+        for idx, _, max_c in cps_fails
+        if 0 <= idx < len(blocks)
+    ]
+    if not items:
+        return blocks
+
+    prompt = (
+        "Condense each subtitle cue strictly to <= max_chars characters while keeping core meaning and grammar. "
+        'Return ONLY a JSON array of {"id": number, "text": string}.\n'
+        f"Cues:\n{json.dumps(items)}"
+    )
+    out = list(blocks)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
+        for key in keys[:2]:
+            for model_name in models:
+                gen_cfg: dict = {"responseMimeType": "application/json"}
+                if model_name.startswith("gemini-2.5"):
+                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+                try:
+                    async with session.post(
+                        url,
+                        json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen_cfg},
+                    ) as resp:
+                        if 200 <= resp.status < 300:
+                            data = await resp.json()
+                            raw = (
+                                data.get("candidates", [{}])[0]
+                                .get("content", {})
+                                .get("parts", [{}])[0]
+                                .get("text", "")
+                                .strip()
+                            )
+                            raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.I).strip()
+                            parsed = json.loads(raw)
+                            if isinstance(parsed, dict):
+                                parsed = parsed.get("cues") or parsed.get("items") or []
+                            if isinstance(parsed, list):
+                                for item in parsed:
+                                    if not isinstance(item, dict):
+                                        continue
+                                    cid = item.get("id")
+                                    nt = str(item.get("text", "")).strip()
+                                    if isinstance(cid, int) and 0 <= cid < len(out) and nt:
+                                        has_top = out[cid][2].startswith("{\\an8}")
+                                        dual = _normalize_dual_speaker(nt, max_chars_per_line)
+                                        if dual is not None:
+                                            formatted = dual
+                                        else:
+                                            single = " ".join(nt.replace("\n", " ").replace("\\N", " ").split())
+                                            if len(single) > max_chars_per_line:
+                                                l1, l2 = _find_best_split(single.split(), max_chars_per_line)
+                                                formatted = f"{l1}\\N{l2}" if l2 else l1
+                                            else:
+                                                formatted = single
+                                        out[cid] = (out[cid][0], out[cid][1], ("{\\an8}" + formatted) if has_top else formatted)
+                                return out
+                except Exception:
+                    continue
+    return out
+
+
 async def refine_blocks_with_gemini(
     blocks: list[tuple[float, float, str]],
     media_context: str = "",
@@ -791,6 +1000,8 @@ async def refine_blocks_with_gemini(
     import asyncio
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
+        glossary_note = await _generate_episode_glossary(refined, media_context, keys, models, session)
+        ctx_prefix = " | ".join(x for x in (f"Media context: {media_context}" if media_context else "", glossary_note) if x)
         async def _process_range(s_idx: int, e_idx: int) -> None:
             nonlocal applied_batches, total_batches, used_model, last_err
             ctx_start = max(0, s_idx - overlap)
@@ -808,7 +1019,7 @@ async def refine_blocks_with_gemini(
                 edit_cues.append(obj)
             prompt = (
                 f"You are a senior Netflix subtitle editor. "
-                f"{f'Media context: {media_context}. ' if media_context else ''}"
+                f"{f'{ctx_prefix}. ' if ctx_prefix else ''}"
                 "Fix ASR errors, proper nouns, punctuation, and capitalization in the edit cues. "
                 "PHONETIC RULE: Only replace a misspelled proper noun or lore word with one that sounds phonetically similar to the ASR word "
                 "(e.g. Lumi->Illumi, Kewa->Killua, Kinoa->Killua, God->Gon, Home->Palm, hand->ant, Phaeton->Feitan, Finks->Phinks); "
