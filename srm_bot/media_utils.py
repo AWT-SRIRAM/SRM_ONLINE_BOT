@@ -112,12 +112,23 @@ def _detect_bottom_text_sync(
                 continue
             scores = getattr(out, "scores", None)
             if scores is not None and len(scores) > 0:
-                if not any(float(sc) >= 0.62 for sc in scores):
+                if not any(float(sc) >= 0.65 for sc in scores):
                     continue
-            # Require at least one box >= 10px tall so tiny glowing particles don't trigger
+            # Require horizontal text-line geometry (width >= 2.2 * height and height >= 12px)
+            # or >=2 distinct boxes so glowing bokeh/firefly particles don't trigger {\an8}
             try:
-                has_text_box = any((max(pt[1] for pt in b) - min(pt[1] for pt in b)) >= 10.0 for b in boxes)
-                if not has_text_box:
+                text_boxes = 0
+                has_wide_line = False
+                for b in boxes:
+                    xs = [pt[0] for pt in b]
+                    ys = [pt[1] for pt in b]
+                    bw = max(xs) - min(xs)
+                    bh = max(ys) - min(ys)
+                    if bh >= 12.0 and bw >= 24.0:
+                        text_boxes += 1
+                        if bw >= 2.2 * bh:
+                            has_wide_line = True
+                if not has_wide_line and text_boxes < 2:
                     continue
             except Exception:
                 pass

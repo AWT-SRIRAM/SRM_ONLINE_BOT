@@ -14,7 +14,7 @@ from pyrogram.types import (
     InlineKeyboardMarkup,
 )
 
-from .asr_engine import transcribe_audio
+from .asr_engine import get_last_asr_status, transcribe_audio
 from .config import (
     ALLOWED_USERS,
     API_HASH,
@@ -643,7 +643,7 @@ def create_bot() -> Client:
                         out_path = os.path.join(
                             DOWNLOAD_DIR, f"{safe_stem}_{message.id}.ass"
                         )
-                        asr_note = "ASR: deepgram (diarize=latest)" if ASR_BACKEND == "deepgram" else f"ASR: {ASR_BACKEND}"
+                        asr_note = get_last_asr_status() if source_method == "transcribed" else "ASR: embedded"
                         full_status = f"{asr_note} | {gemini_status}" if gemini_status else asr_note
                         write_ass_file(blocks, out_path, status_comment=full_status)
                         elapsed_s = time.time() - job_start

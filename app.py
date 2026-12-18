@@ -7,7 +7,7 @@ import threading
 import uuid
 import gradio as gr
 
-from srm_bot.asr_engine import transcribe_audio
+from srm_bot.asr_engine import get_last_asr_status, transcribe_audio
 from srm_bot.bot import run_bot
 from srm_bot.config import (
     ASR_BACKEND,
@@ -115,7 +115,7 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
         base = os.path.splitext(upload_name)[0]
         if mode == "ass":
             out_path = os.path.join(DOWNLOAD_DIR, f"{base}.ass")
-            asr_note = "ASR: deepgram (diarize=latest)" if ASR_BACKEND == "deepgram" else f"ASR: {ASR_BACKEND}"
+            asr_note = get_last_asr_status() if not is_sub else "ASR: subtitle-input"
             full_status = f"{asr_note} | {gemini_status}" if gemini_status else asr_note
             write_ass_file(blocks, out_path, status_comment=full_status)
         else:

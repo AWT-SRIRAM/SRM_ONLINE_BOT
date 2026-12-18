@@ -43,6 +43,12 @@ _LANG_NAME_TO_CODE = {
 }
 
 _local_whisper_model = None
+_last_asr_status = ""
+
+
+def get_last_asr_status() -> str:
+    """Return human-readable status of the most recent transcribe_audio() call."""
+    return _last_asr_status or f"ASR: {ASR_BACKEND}"
 _RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 
 
@@ -477,38 +483,48 @@ async def transcribe_audio(
     audio_path: str, language: str | None = None
 ) -> tuple[list[SegmentItem], str]:
     """Transcribe audio using configured backend with resilient fallback and VAD alignment."""
+    global _last_asr_status
     if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
         raise RuntimeError("Extracted audio file is empty. Please try another media file.")
 
     if ASR_BACKEND == "local":
         segments, detected = await asyncio.to_thread(_transcribe_local_sync, audio_path, language)
+        _last_asr_status = "ASR: local-whisper"
     elif ASR_BACKEND == "deepgram":
         if DEEPGRAM_API_KEY:
             try:
                 segments, detected = await _transcribe_deepgram(audio_path, language)
-            except Exception:
+                _last_asr_status = "ASR: deepgram (diarize=latest)"
+            except Exception as dg_err:
                 if GROQ_API_KEY:
                     segments, detected = await _transcribe_groq(audio_path, language)
+                    _last_asr_status = f"ASR: groq (deepgram failed: {str(dg_err)[:60]})"
                 else:
                     raise
         elif GROQ_API_KEY:
             segments, detected = await _transcribe_groq(audio_path, language)
+            _last_asr_status = "ASR: groq (no DEEPGRAM_API_KEY)"
         else:
             segments, detected = await _transcribe_deepgram(audio_path, language)
+            _last_asr_status = "ASR: deepgram (diarize=latest)"
     else:
         # Default: groq, with runtime fallback to deepgram if both keys are configured
         if GROQ_API_KEY:
             try:
                 segments, detected = await _transcribe_groq(audio_path, language)
-            except Exception:
+                _last_asr_status = f"ASR: groq (ASR_BACKEND={ASR_BACKEND})"
+            except Exception as groq_err:
                 if DEEPGRAM_API_KEY:
                     segments, detected = await _transcribe_deepgram(audio_path, language)
+                    _last_asr_status = f"ASR: deepgram (groq failed: {str(groq_err)[:60]})"
                 else:
                     raise
         elif DEEPGRAM_API_KEY:
             segments, detected = await _transcribe_deepgram(audio_path, language)
+            _last_asr_status = "ASR: deepgram (no GROQ_API_KEY)"
         else:
             segments, detected = await _transcribe_groq(audio_path, language)
+            _last_asr_status = "ASR: groq"
 
     vad_mask = await asyncio.to_thread(_extract_vad_mask_sync, audio_path)
     if vad_mask and segments:

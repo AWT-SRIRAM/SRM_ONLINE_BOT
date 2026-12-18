@@ -811,13 +811,13 @@ async def refine_blocks_with_gemini(
                 f"{f'Media context: {media_context}. ' if media_context else ''}"
                 "Fix ASR errors, proper nouns, punctuation, and capitalization in the edit cues. "
                 "PHONETIC RULE: Only replace a misspelled proper noun or lore word with one that sounds phonetically similar to the ASR word "
-                "(e.g. Lumi->Illumi, Kewa->Killua, God->Gon, Home->Palm, hand->ant, Phaeton->Feitan, Finks->Phinks); "
-                "NEVER replace a word that is already a valid character name (e.g. Gon, Killua, Kite, Palm, Knov) with a different character's name. "
+                "(e.g. Lumi->Illumi, Kewa->Killua, Kinoa->Killua, God->Gon, Home->Palm, hand->ant, Phaeton->Feitan, Finks->Phinks); "
+                "NEVER replace a word that is already a valid character name (e.g. Gon, Killua, Kite, Palm, Knov) with a different character's name, and never map Kinoa->Gon. "
                 'STRICTLY 1-to-1 per ID: NEVER fold words from cue N+1 into cue N and clear N+1. '
                 "Never delete a separate speaker's reaction/question inside a cue (e.g. preserve 'Did he say precious?') and never drop a sentence subject like 'I'. "
                 'If two speakers exchange rapid lines in one cue, format as "- Line 1\\n- Line 2". '
                 'Set text to "" ONLY for pure ASR hallucinations, untranslated foreign song noise, or exact duplicates. '
-                f"Keep normal cues verbatim; for cues with condense:true, MUST trim filler/redundant words to stay <=20 CPS while keeping grammatical continuity if a sentence continues into the next ID. Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
+                f"Keep normal cues verbatim; for cues with condense:true, MUST trim filler/redundant words to stay <=20 CPS, but NEVER delete trailing words that connect grammatically to the next ID (e.g. before 'to normal.'). Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
                 'Return ONLY a JSON array of {"id": number, "text": string}.\n'
                 + (f"Read-only context:\n{json.dumps(ctx_cues)}\n" if ctx_cues else "")
                 + f"Edit these cues:\n{json.dumps(edit_cues)}"
