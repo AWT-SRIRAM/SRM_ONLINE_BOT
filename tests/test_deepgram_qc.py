@@ -9,6 +9,8 @@ from srm_bot.media_utils import is_valid_sign_frame
 from srm_bot.qc_audit import audit_ass_cues, format_audit_comment
 from srm_bot.subtitle_utils import (
     WordItem,
+    _normalize_dual_speaker,
+    _sanitize_ass_text,
     borrow_lead_in_and_snap_starts,
     format_speaker_turns,
     protect_cue_boundaries,
@@ -93,10 +95,17 @@ class TestDeepgramQC(unittest.TestCase):
         p = os.path.join(tempfile.gettempdir(), "test_sprint_b.ass")
         try:
             write_ass_file(ital_cues, p, sign_blocks=[(1.0, 3.0, "Tri-Orb Hotel")])
-            txt = open(p, encoding="utf-8").read()
+            with open(p, encoding="utf-8") as f:
+                txt = f.read()
             self.assertIn("Style: Signs,", txt)
             self.assertIn("{\\i1}Killua prepares for a fight.{\\i0}", txt)
             self.assertIn("Dialogue: 1,0:00:01.00,0:00:03.00,Signs,,0,0,0,,Tri-Orb Hotel", txt)
+            self.assertEqual(_sanitize_ass_text("{\\i1}Lock your doors.{\\i1}"), "{\\i1}Lock your doors.{\\i0}")
+            self.assertEqual(_sanitize_ass_text("{\\i1}Lock your doors."), "{\\i1}Lock your doors.{\\i0}")
+            self.assertEqual(
+                _normalize_dual_speaker("Where is he? -Captain, above you!"),
+                "- Where is he?\\N- Captain, above you!",
+            )
         finally:
             if os.path.exists(p):
                 os.remove(p)

@@ -568,7 +568,7 @@ def _normalize_dual_speaker(text: str, cpl: int = MAX_CHARS_PER_LINE) -> str | N
             l2 = parts[1] if parts[1].startswith("- ") else f"- {parts[1].lstrip('- ')}"
             if len(l1) <= cpl and len(l2) <= cpl:
                 return f"{l1}\\N{l2}"
-    m = re.search(r"([.!?…\"'])\s+-\s+(.+)$", norm)
+    m = re.search(r"([.!?…\"'])\s+-\s*(.+)$", norm)
     if m:
         split_at = m.start(1) + 1
         p1 = norm[:split_at].strip()
@@ -809,12 +809,18 @@ _ASS_ALLOWED_TAG_RE = re.compile(r"(\{\\(?:an8|i1|i0)\})")
 
 
 def _sanitize_ass_text(text: str) -> str:
-    """Escape stray braces while preserving {\\an8}, {\\i1}, and {\\i0} ASS tags."""
+    """Escape stray braces while preserving {\\an8}, {\\i1}, and {\\i0}, fixing unclosed italics."""
     parts = _ASS_ALLOWED_TAG_RE.split(text)
-    return "".join(
+    cleaned = "".join(
         p if _ASS_ALLOWED_TAG_RE.fullmatch(p) else p.replace("{", "(").replace("}", ")")
         for p in parts
     )
+    # Fix duplicate {\i1} used as closing tag (e.g. {\i1}Lock your doors.{\i1} -> ...{\i0})
+    if cleaned.count("{\\i1}") >= 2 and cleaned.endswith("{\\i1}"):
+        cleaned = cleaned[:-5] + "{\\i0}"
+    if cleaned.count("{\\i1}") > cleaned.count("{\\i0}"):
+        cleaned = cleaned + "{\\i0}"
+    return cleaned
 
 
 def write_ass_file(
@@ -994,7 +1000,7 @@ async def condense_over_cps_with_gemini(
 
     prompt = (
         "Condense each subtitle cue strictly to <= max_chars characters while keeping core meaning and grammar. "
-        "Use read-only prev_text and next_text to preserve bridging words when a sentence continues into next_text. "
+        "Rewrite ONLY the target cue; NEVER copy or duplicate phrases from prev_text or next_text into the target cue. "
         'Return ONLY a JSON array of {"id": number, "text": string}.\n'
         f"Cues:\n{json.dumps(items)}"
     )
