@@ -484,6 +484,32 @@ def create_balanced_blocks(
     return deduped
 
 
+_SHORT_FILLER_RE = re.compile(r"^(?:h+m+|u+h+|u+m+|a+h+|e+h+|o+h+|m+h+m+)[.!?…]*$", re.I)
+
+
+def _normalize_dual_speaker(text: str, cpl: int = MAX_CHARS_PER_LINE) -> str | None:
+    """Convert inline or newline dual-speaker turns into `- Line 1\\N- Line 2` when each fits cpl."""
+    norm = text.replace("\n", "\\N").strip()
+    if "\\N- " in norm:
+        parts = [p.strip() for p in norm.split("\\N", 1)]
+        if len(parts) == 2 and parts[0] and parts[1]:
+            l1 = parts[0] if parts[0].startswith("- ") else f"- {parts[0].lstrip('- ')}"
+            l2 = parts[1] if parts[1].startswith("- ") else f"- {parts[1].lstrip('- ')}"
+            if len(l1) <= cpl and len(l2) <= cpl:
+                return f"{l1}\\N{l2}"
+    m = re.search(r"([.!?…\"'])\s+-\s+(.+)$", norm)
+    if m:
+        split_at = m.start(1) + 1
+        p1 = norm[:split_at].strip()
+        p2 = m.group(2).strip()
+        if p1 and p2:
+            l1 = p1 if p1.startswith("- ") else f"- {p1.lstrip('- ')}"
+            l2 = p2 if p2.startswith("- ") else f"- {p2.lstrip('- ')}"
+            if len(l1) <= cpl and len(l2) <= cpl:
+                return f"{l1}\\N{l2}"
+    return None
+
+
 def apply_timing_rules(
     blocks: list[tuple[float, float, str]],
     offset: float = SUBTITLE_OFFSET,
@@ -498,8 +524,10 @@ def apply_timing_rules(
         raw_text = text.strip()
         if not raw_text or is_hallucinated_text(raw_text.replace("\\N", " ")):
             continue
-        is_dual = raw_text.startswith("- ") and ("\\N- " in raw_text or "\n- " in raw_text)
-        if not is_dual:
+        dual = _normalize_dual_speaker(raw_text, MAX_CHARS_PER_LINE)
+        if dual is not None:
+            raw_text = dual
+        else:
             single = " ".join(raw_text.replace("\\N", " ").replace("\n", " ").split())
             if len(single) > MAX_CHARS_PER_LINE:
                 l1, l2 = _find_best_split(single.split(), MAX_CHARS_PER_LINE)
@@ -560,7 +588,11 @@ def apply_timing_rules(
 
         adjusted[i][1] = e
 
-    return [(s, e, text) for s, e, text in adjusted]
+    return [
+        (s, e, text)
+        for s, e, text in adjusted
+        if not ((e - s) < 0.5 and _SHORT_FILLER_RE.match(text.replace("\\N", " ").strip()))
+    ]
 
 
 def snap_blocks_to_scene_cuts(
@@ -800,10 +832,11 @@ async def refine_blocks_with_gemini(
                     if i not in updated_map:
                         continue
                     nt = updated_map[i]
+                    dual = _normalize_dual_speaker(nt, max_chars_per_line)
                     if not nt or is_hallucinated_text(nt):
                         refined[i] = (refined[i][0], refined[i][1], "")
-                    elif nt.startswith("- ") and ("\n- " in nt or "\\N- " in nt):
-                        refined[i] = (refined[i][0], refined[i][1], nt.replace("\n", "\\N"))
+                    elif dual is not None:
+                        refined[i] = (refined[i][0], refined[i][1], dual)
                     else:
                         single = " ".join(nt.replace("\n", " ").replace("\\N", " ").split())
                         if len(single) > max_chars_per_line:
