@@ -137,10 +137,18 @@ except Exception:
 
 _start_telegram_bot_thread()
 
+from datetime import datetime, timedelta, timezone
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+_CODE_MTIME = datetime.fromtimestamp(
+    max(os.path.getmtime(__file__), os.path.getmtime("srm_bot/subtitle_utils.py")),
+    tz=_IST,
+).strftime("%Y-%m-%d %H:%M IST")
+
 with gr.Blocks(title="SRM Subtitle Converter") as demo:
     gr.Markdown(
         "## SRM Subtitle Converter\n"
-        "**Last Updated:** `2026-12-18 17:12 IST` • *Netflix TTSG + 300Hz–3400Hz VAD + Gemini Polish*"
+        f"**Last Updated:** `{_CODE_MTIME}` • *Netflix TTSG + 300Hz–3400Hz VAD + Gemini Polish*"
     )
     file_in = gr.File(label="Upload Audio, Video, or Subtitle (.srt / .ass)")
     mode_in = gr.Radio(
