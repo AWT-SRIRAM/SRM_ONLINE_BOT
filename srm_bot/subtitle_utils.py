@@ -43,6 +43,9 @@ _HALLUCINATION_PATTERNS = [
 _REPETITION_LOOP_RE = re.compile(r"\b(\w+(?:\s+\w+){0,3})\b(?:\s+\1){2,}", re.I)
 
 
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
+
+
 def is_hallucinated_text(text: str) -> bool:
     """Return True for Whisper decoder loops, outro hallucinations, and scream repeats."""
     cleaned = text.strip()
@@ -513,8 +516,8 @@ def apply_timing_rules(
             extra = min(CPS_EXTENSION_LIMIT, needed - dur)
             e += max(0.0, extra)
 
-        # Enforce minimum duration & clamp orphan short cues (<3 words hanging >2.5s)
-        if len(plain.split()) < 3 and (e - s) > 2.5:
+        # Enforce minimum duration & clamp orphan non-CJK short cues (<3 words hanging >2.5s)
+        if not _CJK_RE.search(plain) and len(plain.split()) < 3 and (e - s) > 2.5:
             e = s + 1.5
         if (e - s) < MIN_DURATION:
             e = s + MIN_DURATION
@@ -642,12 +645,14 @@ async def refine_blocks_with_gemini(
     last_err = ""
     models = [
         os.getenv("GEMINI_MODEL", "").strip(),
-        "gemini-flash-latest",
+        "gemini-3.5-flash-lite",
         "gemini-flash-lite-latest",
+        "gemini-flash-latest",
         "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
     ]
     models = [m for i, m in enumerate(models) if m and m not in models[:i]]
+
+    import asyncio
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
         for start_idx in range(0, len(refined), batch_size):
@@ -677,7 +682,7 @@ async def refine_blocks_with_gemini(
             updated_map: dict[int, str] | None = None
             for key in keys:
                 for model_name in models:
-                    gen_cfg: dict = {"temperature": 0.1, "responseMimeType": "application/json"}
+                    gen_cfg: dict = {"responseMimeType": "application/json"}
                     if model_name.startswith("gemini-2.5"):
                         gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
                     payload = {
@@ -685,40 +690,53 @@ async def refine_blocks_with_gemini(
                         "generationConfig": gen_cfg,
                     }
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
-                    try:
-                        async with session.post(url, json=payload) as resp:
-                            if 200 <= resp.status < 300:
-                                data = await resp.json()
-                                raw_txt = (
-                                    data.get("candidates", [{}])[0]
-                                    .get("content", {})
-                                    .get("parts", [{}])[0]
-                                    .get("text", "")
-                                    .strip()
-                                )
-                                raw_txt = re.sub(r"^```(?:json)?|```$", "", raw_txt, flags=re.I).strip()
-                                parsed = json.loads(raw_txt)
-                                if isinstance(parsed, dict):
-                                    parsed = parsed.get("cues") or parsed.get("items") or parsed.get("results") or []
-                                if isinstance(parsed, list):
-                                    mp = {}
-                                    for item in parsed:
-                                        if not isinstance(item, dict):
-                                            continue
-                                        try:
-                                            cid = int(item.get("id", -1))
-                                        except (TypeError, ValueError):
-                                            continue
-                                        if start_idx <= cid < end_idx:
-                                            mp[cid] = str(item.get("text", "")).strip()
-                                    if mp:
-                                        updated_map = mp
-                                        used_model = model_name
-                                        break
-                            else:
-                                last_err = f"HTTP {resp.status} ({model_name})"
-                    except Exception as exc:
-                        last_err = f"{type(exc).__name__}: {str(exc)[:60]}"
+                    for attempt in range(2):
+                        try:
+                            async with session.post(url, json=payload) as resp:
+                                if 200 <= resp.status < 300:
+                                    data = await resp.json()
+                                    raw_txt = (
+                                        data.get("candidates", [{}])[0]
+                                        .get("content", {})
+                                        .get("parts", [{}])[0]
+                                        .get("text", "")
+                                        .strip()
+                                    )
+                                    raw_txt = re.sub(r"^```(?:json)?|```$", "", raw_txt, flags=re.I).strip()
+                                    parsed = json.loads(raw_txt)
+                                    if isinstance(parsed, dict):
+                                        parsed = parsed.get("cues") or parsed.get("items") or parsed.get("results") or []
+                                    if isinstance(parsed, list):
+                                        mp = {}
+                                        for item in parsed:
+                                            if not isinstance(item, dict):
+                                                continue
+                                            try:
+                                                cid = int(item.get("id", -1))
+                                            except (TypeError, ValueError):
+                                                continue
+                                            if start_idx <= cid < end_idx:
+                                                mp[cid] = str(item.get("text", "")).strip()
+                                        if mp:
+                                            updated_map = mp
+                                            used_model = model_name
+                                            break
+                                else:
+                                    err_txt = await resp.text()
+                                    try:
+                                        err_msg = json.loads(err_txt).get("error", {}).get("message", "")
+                                    except Exception:
+                                        err_msg = err_txt[:100]
+                                    last_err = f"HTTP {resp.status} ({model_name}): {err_msg[:90]}"
+                                    if resp.status in (429, 503) and attempt == 0:
+                                        await asyncio.sleep(1.5)
+                                        continue
+                                    break
+                        except Exception as exc:
+                            last_err = f"{type(exc).__name__}: {str(exc)[:80]}"
+                            break
+                    if updated_map is not None:
+                        break
                 if updated_map is not None:
                     break
 
