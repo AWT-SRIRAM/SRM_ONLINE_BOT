@@ -26,6 +26,7 @@ from .config import (
     DEFAULT_WATERMARK,
     DEEPGRAM_MODEL,
     DOWNLOAD_DIR,
+    ENABLE_SIGN_OCR,
     GROQ_WHISPER_MODEL,
     MAX_CHARS_PER_LINE,
     MAX_CPS,
@@ -38,6 +39,7 @@ from .media_utils import (
     detect_scene_cuts,
     extract_best_audio_track,
     extract_embedded_subtitle_smart,
+    extract_static_sign_events,
     is_ffmpeg_available,
 )
 from .qc_audit import audit_ass_cues, format_audit_comment
@@ -53,6 +55,7 @@ from .subtitle_utils import (
     refine_blocks_with_gemini,
     repair_orphan_splits,
     snap_blocks_to_scene_cuts,
+    translate_sign_events_with_gemini,
     write_ass_file,
     write_srt_file,
 )
@@ -668,17 +671,22 @@ def create_bot() -> Client:
                             blocks = await condense_over_cps_with_gemini(
                                 blocks, audit_pre["cps_fails"], max_chars_per_line=MAX_CHARS_PER_LINE
                             )
+                        sign_blocks: list[tuple[float, float, str]] = []
                         if scene_cuts and ext in {"mp4", "mkv", "avi", "mov", "webm"}:
                             occupied = await detect_bottom_text_intervals(dl_path, scene_cuts, blocks)
                             if occupied:
                                 blocks = apply_top_positioning(blocks, occupied)
+                            if ENABLE_SIGN_OCR:
+                                raw_signs = await extract_static_sign_events(dl_path, scene_cuts)
+                                if raw_signs:
+                                    sign_blocks = await translate_sign_events_with_gemini(raw_signs, media_context=raw_name)
                         out_path = os.path.join(
                             DOWNLOAD_DIR, f"{safe_stem}_{message.id}.ass"
                         )
                         asr_note = get_last_asr_status() if source_method == "transcribed" else "ASR: embedded"
                         qc_note = format_audit_comment(audit_ass_cues(blocks))
                         full_status = " | ".join(x for x in (asr_note, gemini_status, qc_note) if x)
-                        write_ass_file(blocks, out_path, status_comment=full_status)
+                        write_ass_file(blocks, out_path, status_comment=full_status, sign_blocks=sign_blocks)
                         if source_method == "transcribed" and audio_hash:
                             save_cached_ass(audio_hash, out_path)
                         elapsed_s = time.time() - job_start

@@ -64,6 +64,7 @@ ASR_PROVIDER_ORDER = [
 ]
 ASR_PROVIDER_ORDER = [p for i, p in enumerate(ASR_PROVIDER_ORDER) if p not in ASR_PROVIDER_ORDER[:i]]
 ENABLE_LOCAL_WHISPER = _parse_bool(os.getenv("ENABLE_LOCAL_WHISPER"), True)
+ENABLE_SIGN_OCR = _parse_bool(os.getenv("ENABLE_SIGN_OCR"), True)
 LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small").strip() or "small"
 
 # TRANSLATE_BACKEND: "google", "gemini", "nllb", or "groq"
@@ -117,6 +118,7 @@ Timer: 100.0000
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,Montserrat,68,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,3,1,2,40,40,45,1
+Style: Signs,Montserrat,52,&H00FFFFFF,&H000000FF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,3,6,0,8,40,40,35,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

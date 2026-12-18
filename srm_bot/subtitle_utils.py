@@ -698,7 +698,7 @@ def extend_cps_into_silence(
         return blocks
     extended: list[tuple[float, float, str]] = []
     for i, (s, e, text) in enumerate(blocks):
-        plain_len = len(text.replace("\\N", " ").replace("{\\an8}", ""))
+        plain_len = len(re.sub(r"\{[^}]*\}", "", text).replace("\\N", " "))
         needed_dur = plain_len / MAX_CPS if MAX_CPS > 0 else 0.0
         cur_dur = e - s
         if needed_dur > cur_dur:
@@ -805,12 +805,25 @@ def apply_top_positioning(
     return out
 
 
+_ASS_ALLOWED_TAG_RE = re.compile(r"(\{\\(?:an8|i1|i0)\})")
+
+
+def _sanitize_ass_text(text: str) -> str:
+    """Escape stray braces while preserving {\\an8}, {\\i1}, and {\\i0} ASS tags."""
+    parts = _ASS_ALLOWED_TAG_RE.split(text)
+    return "".join(
+        p if _ASS_ALLOWED_TAG_RE.fullmatch(p) else p.replace("{", "(").replace("}", ")")
+        for p in parts
+    )
+
+
 def write_ass_file(
     blocks: list[tuple[float, float, str]],
     output_path: str,
     status_comment: str | None = None,
+    sign_blocks: list[tuple[float, float, str]] | None = None,
 ) -> None:
-    """Write styled ASS subtitle file."""
+    """Write styled ASS subtitle file (Layer 0 dialogue + optional Layer 1 Signs)."""
     lines = []
     prev_ended_sentence = True
     for start, end, text in blocks:
@@ -821,14 +834,19 @@ def write_ass_file(
             formatted = clean[0].upper() + clean[1:] if len(clean) > 1 else clean.upper()
         else:
             formatted = clean
-        prev_ended_sentence = clean.replace("\\N", " ").rstrip("\"'").endswith((".", "!", "?"))
-        has_top = formatted.startswith("{\\an8}")
-        body = formatted[6:] if has_top else formatted
-        sanitized = body.replace("{", "(").replace("}", ")")
-        if has_top:
-            sanitized = "{\\an8}" + sanitized
+        plain_for_end = re.sub(r"\{[^}]*\}", "", clean).replace("\\N", " ").rstrip("\"'")
+        prev_ended_sentence = plain_for_end.endswith((".", "!", "?"))
+        sanitized = _sanitize_ass_text(formatted)
         lines.append(
             f"Dialogue: 0,{format_ass_timestamp(start)},{format_ass_timestamp(end)},Default,,0,0,0,,{sanitized}"
+        )
+
+    for s_start, s_end, s_text in (sign_blocks or []):
+        s_clean = s_text.strip()
+        if not s_clean:
+            continue
+        lines.append(
+            f"Dialogue: 1,{format_ass_timestamp(s_start)},{format_ass_timestamp(s_end)},Signs,,0,0,0,,{_sanitize_ass_text(s_clean)}"
         )
 
     header = (
@@ -961,7 +979,13 @@ async def condense_over_cps_with_gemini(
     ]
     models = [m for i, m in enumerate(models) if m and m not in models[:i]]
     items = [
-        {"id": idx, "text": re.sub(r"\{[^}]*\}", "", blocks[idx][2]).replace("\\N", " "), "max_chars": max_c}
+        {
+            "id": idx,
+            "prev_text": re.sub(r"\{[^}]*\}", "", blocks[idx - 1][2]).replace("\\N", " ") if idx > 0 else "",
+            "text": re.sub(r"\{[^}]*\}", "", blocks[idx][2]).replace("\\N", " "),
+            "next_text": re.sub(r"\{[^}]*\}", "", blocks[idx + 1][2]).replace("\\N", " ") if idx + 1 < len(blocks) else "",
+            "max_chars": max_c,
+        }
         for idx, _, max_c in cps_fails
         if 0 <= idx < len(blocks)
     ]
@@ -970,6 +994,7 @@ async def condense_over_cps_with_gemini(
 
     prompt = (
         "Condense each subtitle cue strictly to <= max_chars characters while keeping core meaning and grammar. "
+        "Use read-only prev_text and next_text to preserve bridging words when a sentence continues into next_text. "
         'Return ONLY a JSON array of {"id": number, "text": string}.\n'
         f"Cues:\n{json.dumps(items)}"
     )
@@ -1007,6 +1032,7 @@ async def condense_over_cps_with_gemini(
                                     nt = str(item.get("text", "")).strip()
                                     if isinstance(cid, int) and 0 <= cid < len(out) and nt:
                                         has_top = out[cid][2].startswith("{\\an8}")
+                                        has_italic = "{\\i1}" in out[cid][2]
                                         dual = _normalize_dual_speaker(nt, max_chars_per_line)
                                         if dual is not None:
                                             formatted = dual
@@ -1017,10 +1043,85 @@ async def condense_over_cps_with_gemini(
                                                 formatted = f"{l1}\\N{l2}" if l2 else l1
                                             else:
                                                 formatted = single
+                                        if has_italic and "{\\i1}" not in formatted:
+                                            formatted = f"{{\\i1}}{formatted}{{\\i0}}"
                                         out[cid] = (out[cid][0], out[cid][1], ("{\\an8}" + formatted) if has_top else formatted)
                                 return out
                 except Exception:
                     continue
+    return out
+
+
+async def translate_sign_events_with_gemini(
+    sign_events: list[tuple[float, float, str]],
+    media_context: str = "",
+) -> list[tuple[float, float, str]]:
+    """Batch-translate unique Japanese on-screen sign strings into concise English in 1 Gemini call."""
+    if not sign_events:
+        return []
+    raw_keys = os.getenv("GEMINI_API_KEY", "").strip()
+    keys = [k.strip() for k in re.split(r"[,;\s]+", raw_keys) if k.strip()]
+    if not keys:
+        return []
+    unique_raw = list(dict.fromkeys(txt for _, _, txt in sign_events if txt.strip()))
+    if not unique_raw:
+        return []
+    models = [
+        os.getenv("GEMINI_MODEL", "").strip(),
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+    ]
+    models = [m for i, m in enumerate(models) if m and m not in models[:i]]
+    payload_items = [{"id": i, "text": t} for i, t in enumerate(unique_raw)]
+    prompt = (
+        f"Translate these Japanese anime on-screen signs/title cards into concise English (<= 42 chars). "
+        f"{f'Media: {media_context}. ' if media_context else ''}"
+        'Return ONLY a JSON array of {"id": number, "text": string}. Set text to "" if pure noise/untranslatable.\n'
+        f"Signs:\n{json.dumps(payload_items, ensure_ascii=False)}"
+    )
+    trans_map: dict[int, str] = {}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+        for key in keys[:2]:
+            for model_name in models:
+                gen_cfg: dict = {"responseMimeType": "application/json"}
+                if model_name.startswith("gemini-2.5"):
+                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+                try:
+                    async with session.post(
+                        url,
+                        json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen_cfg},
+                    ) as resp:
+                        if 200 <= resp.status < 300:
+                            data = await resp.json()
+                            raw = (
+                                data.get("candidates", [{}])[0]
+                                .get("content", {})
+                                .get("parts", [{}])[0]
+                                .get("text", "")
+                                .strip()
+                            )
+                            raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.I).strip()
+                            parsed = json.loads(raw)
+                            if isinstance(parsed, dict):
+                                parsed = parsed.get("signs") or parsed.get("items") or []
+                            if isinstance(parsed, list):
+                                for item in parsed:
+                                    if isinstance(item, dict) and isinstance(item.get("id"), int):
+                                        trans_map[item["id"]] = str(item.get("text", "")).strip()
+                                break
+                except Exception:
+                    continue
+            if trans_map:
+                break
+    if not trans_map:
+        return []
+    out: list[tuple[float, float, str]] = []
+    for s, e, raw_txt in sign_events:
+        idx = unique_raw.index(raw_txt) if raw_txt in unique_raw else -1
+        en = trans_map.get(idx, "")
+        if en:
+            out.append((s, e, en))
     return out
 
 
@@ -1085,6 +1186,7 @@ async def refine_blocks_with_gemini(
                 'STRICTLY 1-to-1 per ID: NEVER fold words from cue N+1 into cue N and clear N+1. '
                 "Never delete a separate speaker's reaction/question inside a cue (e.g. preserve 'Did he say precious?') and never drop a sentence subject like 'I'. "
                 'If two speakers exchange rapid Q&A/interruption lines in one cue (e.g. "Are you sure? Yeah. It\'s worth a lot.", "That\'s what. Well, knock it off.", "something happen? Not really."), format as "- Line 1\\n- Line 2", and ALWAYS preserve existing leading "- " speaker prefixes verbatim. '
+                'NETFLIX ITALICS: Wrap off-screen narration, episode recaps, inner thoughts, and phone/radio voices in {\\i1}...{\\i0}. '
                 'Set text to "" ONLY for pure ASR hallucinations, untranslated foreign song noise, or exact duplicates. '
                 f"Keep normal cues verbatim; for cues with condense:true, MUST trim filler/redundant words to stay <=20 CPS, but NEVER delete trailing words that connect grammatically to the next ID (e.g. before 'to normal.'). Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
                 'Return ONLY a JSON array of {"id": number, "text": string}.\n'
@@ -1167,11 +1269,15 @@ async def refine_blocks_with_gemini(
                         refined[i] = (refined[i][0], refined[i][1], dual)
                     else:
                         single = " ".join(nt.replace("\n", " ").replace("\\N", " ").split())
-                        if len(single) > max_chars_per_line:
-                            l1, l2 = _find_best_split(single.split(), max_chars_per_line)
+                        is_ital = single.startswith("{\\i1}") and single.endswith("{\\i0}")
+                        core_txt = single[5:-5].strip() if is_ital else single
+                        if len(core_txt) > max_chars_per_line:
+                            l1, l2 = _find_best_split(core_txt.split(), max_chars_per_line)
                             nt = f"{l1}\\N{l2}" if l2 else l1
                         else:
-                            nt = single
+                            nt = core_txt
+                        if is_ital and nt:
+                            nt = f"{{\\i1}}{nt}{{\\i0}}"
                         refined[i] = (refined[i][0], refined[i][1], nt)
                 # Preserve end timestamp if Gemini folded cue i+1 into cue i
                 for i in range(s_idx, e_idx - 1):

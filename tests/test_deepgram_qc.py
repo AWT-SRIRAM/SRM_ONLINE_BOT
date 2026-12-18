@@ -1,8 +1,11 @@
 """Unit tests for Deepgram diarization telemetry, boundary guards, and Netflix QC."""
 
+import os
+import tempfile
 import unittest
 
 from srm_bot.asr_engine import _summarize_diarization
+from srm_bot.media_utils import is_valid_sign_frame
 from srm_bot.qc_audit import audit_ass_cues, format_audit_comment
 from srm_bot.subtitle_utils import (
     WordItem,
@@ -10,6 +13,7 @@ from srm_bot.subtitle_utils import (
     format_speaker_turns,
     protect_cue_boundaries,
     repair_orphan_splits,
+    write_ass_file,
 )
 
 
@@ -74,6 +78,28 @@ class TestDeepgramQC(unittest.TestCase):
         self.assertEqual(au["layout_pct"], 100.0)
         self.assertEqual(au["cps_pct"], 100.0)
         self.assertIn("QC: Layout 100.0%", format_audit_comment(au))
+
+    def test_credit_wall_rejection_and_italics_signs_ass(self):
+        credit_wall = [[[10, i * 30], [100, i * 30], [100, i * 30 + 20], [10, i * 30 + 20]] for i in range(6)]
+        self.assertFalse(is_valid_sign_frame(credit_wall, frame_h=360))
+
+        title_card = [[[20, 40], [160, 40], [160, 70], [20, 70]]]
+        self.assertTrue(is_valid_sign_frame(title_card, frame_h=360))
+
+        ital_cues = [(0.0, 2.0, "{\\i1}Killua prepares for a fight.{\\i0}")]
+        au_ital = audit_ass_cues(ital_cues)
+        self.assertEqual(au_ital["cps_pct"], 100.0)
+
+        p = os.path.join(tempfile.gettempdir(), "test_sprint_b.ass")
+        try:
+            write_ass_file(ital_cues, p, sign_blocks=[(1.0, 3.0, "Tri-Orb Hotel")])
+            txt = open(p, encoding="utf-8").read()
+            self.assertIn("Style: Signs,", txt)
+            self.assertIn("{\\i1}Killua prepares for a fight.{\\i0}", txt)
+            self.assertIn("Dialogue: 1,0:00:01.00,0:00:03.00,Signs,,0,0,0,,Tri-Orb Hotel", txt)
+        finally:
+            if os.path.exists(p):
+                os.remove(p)
 
 
 if __name__ == "__main__":

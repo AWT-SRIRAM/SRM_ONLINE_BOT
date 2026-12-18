@@ -1,8 +1,11 @@
 """Cloud (Groq Whisper / Deepgram) and optional local (faster-whisper) ASR engine."""
 
 import asyncio
+import json
+import logging
 import math
 import os
+from pathlib import Path
 import struct
 import subprocess
 import tempfile
@@ -11,6 +14,7 @@ import aiohttp
 from .config import (
     ASR_BACKEND,
     ASR_PROVIDER_ORDER,
+    CACHE_DIR,
     DEEPGRAM_API_KEY,
     DEEPGRAM_MODEL,
     ENABLE_LOCAL_WHISPER,
@@ -49,6 +53,28 @@ _last_asr_status = ""
 _last_deepgram_arch = "latest"
 _last_deepgram_spk = 0
 _last_deepgram_turns = 0
+
+
+def _record_deepgram_minutes(duration_sec: float) -> float:
+    """Track cumulative Deepgram audio minutes processed to monitor $200 credit runway."""
+    if duration_sec <= 0:
+        return 0.0
+    try:
+        cache_root = Path(CACHE_DIR)
+        cache_root.mkdir(parents=True, exist_ok=True)
+        meter_path = cache_root / "deepgram_minutes.json"
+        total_min = 0.0
+        if meter_path.exists():
+            total_min = float(json.loads(meter_path.read_text(encoding="utf-8")).get("total_minutes", 0.0))
+        total_min += duration_sec / 60.0
+        meter_path.write_text(json.dumps({"total_minutes": round(total_min, 2)}), encoding="utf-8")
+        if total_min >= 25000.0:
+            logging.getLogger(__name__).warning(
+                "Deepgram cumulative usage reached %.1f mins (~$157+ of $200 credit).", total_min
+            )
+        return round(total_min, 1)
+    except Exception:
+        return 0.0
 
 
 def _summarize_diarization(words: list[WordItem]) -> tuple[int, int]:
@@ -334,6 +360,8 @@ async def _transcribe_deepgram(
         or "latest"
     )
     _last_deepgram_spk, _last_deepgram_turns = _summarize_diarization(words)
+    dg_dur = float(data.get("metadata", {}).get("duration") or (words[-1].end if words else 0.0))
+    _record_deepgram_minutes(dg_dur)
     if not words:
         return [], detected
     return [

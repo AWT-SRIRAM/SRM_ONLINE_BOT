@@ -13,9 +13,10 @@ from srm_bot.bot import run_bot
 from srm_bot.config import (
     ASR_BACKEND,
     DOWNLOAD_DIR,
+    ENABLE_SIGN_OCR,
     MAX_CHARS_PER_LINE,
 )
-from srm_bot.media_utils import detect_bottom_text_intervals, detect_scene_cuts, extract_best_audio_track, extract_embedded_subtitle_smart
+from srm_bot.media_utils import detect_bottom_text_intervals, detect_scene_cuts, extract_best_audio_track, extract_embedded_subtitle_smart, extract_static_sign_events
 from srm_bot.qc_audit import audit_ass_cues, format_audit_comment
 from srm_bot.subtitle_utils import (
     apply_timing_rules,
@@ -29,6 +30,7 @@ from srm_bot.subtitle_utils import (
     refine_blocks_with_gemini,
     repair_orphan_splits,
     snap_blocks_to_scene_cuts,
+    translate_sign_events_with_gemini,
     write_ass_file,
     write_srt_file,
 )
@@ -120,6 +122,7 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
             scene_cuts = await detect_scene_cuts(in_copy)
             if scene_cuts:
                 blocks = snap_blocks_to_scene_cuts(blocks, scene_cuts)
+        sign_blocks: list[tuple[float, float, str]] = []
         if mode == "ass":
             blocks = extend_cps_into_silence(blocks, scene_cuts)
             blocks = borrow_lead_in_and_snap_starts(blocks, scene_cuts, max_lead_in=0.12)
@@ -132,6 +135,10 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
                 occupied = await detect_bottom_text_intervals(in_copy, scene_cuts, blocks)
                 if occupied:
                     blocks = apply_top_positioning(blocks, occupied)
+                if ENABLE_SIGN_OCR:
+                    raw_signs = await extract_static_sign_events(in_copy, scene_cuts)
+                    if raw_signs:
+                        sign_blocks = await translate_sign_events_with_gemini(raw_signs, media_context=upload_name)
 
         base = os.path.splitext(upload_name)[0]
         if mode == "ass":
@@ -139,7 +146,7 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
             asr_note = get_last_asr_status() if not is_sub else "ASR: subtitle-input"
             qc_note = format_audit_comment(audit_ass_cues(blocks))
             full_status = " | ".join(x for x in (asr_note, gemini_status, qc_note) if x)
-            write_ass_file(blocks, out_path, status_comment=full_status)
+            write_ass_file(blocks, out_path, status_comment=full_status, sign_blocks=sign_blocks)
             if not is_sub and audio_hash:
                 save_cached_ass(audio_hash, out_path)
         else:

@@ -161,6 +161,163 @@ async def detect_bottom_text_intervals(
         return []
 
 
+_CJK_SIGN_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+
+
+def is_valid_sign_frame(boxes: list, frame_h: int, max_boxes: int = 4) -> bool:
+    """Reject dense OP/ED staff credit walls (>max_boxes) and tiny noise before running OCR rec."""
+    if boxes is None or len(boxes) == 0 or len(boxes) > max_boxes:
+        return False
+    valid_boxes = 0
+    for poly in boxes:
+        try:
+            ys = [float(pt[1]) for pt in poly]
+            xs = [float(pt[0]) for pt in poly]
+            h = max(ys) - min(ys)
+            w = max(xs) - min(xs)
+            if h >= max(16.0, frame_h * 0.04) and (w / max(1.0, h)) >= 1.2:
+                valid_boxes += 1
+        except Exception:
+            continue
+    return 0 < valid_boxes <= max_boxes
+
+
+def _boxes_overlap_significantly(boxes_a, boxes_b, min_iou: float = 0.5) -> list[tuple[int, int, int, int]]:
+    """Keep only static text boxes present across both frames (kills motion & flash SFX)."""
+    stable: list[tuple[int, int, int, int]] = []
+    if boxes_a is None or boxes_b is None:
+        return stable
+
+    def _to_xyxy(poly):
+        xs = [float(pt[0]) for pt in poly]
+        ys = [float(pt[1]) for pt in poly]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    for pa in boxes_a:
+        try:
+            ax1, ay1, ax2, ay2 = _to_xyxy(pa)
+        except Exception:
+            continue
+        area_a = max(1.0, (ax2 - ax1) * (ay2 - ay1))
+        for pb in boxes_b:
+            try:
+                bx1, by1, bx2, by2 = _to_xyxy(pb)
+            except Exception:
+                continue
+            inter_w = max(0.0, min(ax2, bx2) - max(ax1, bx1))
+            inter_h = max(0.0, min(ay2, by2) - max(ay1, by1))
+            inter = inter_w * inter_h
+            union = area_a + max(1.0, (bx2 - bx1) * (by2 - by1)) - inter
+            if (inter / max(1.0, union)) >= min_iou:
+                stable.append((max(0, int(ax1)), max(0, int(ay1)), int(ax2), int(ay2)))
+                break
+    return stable
+
+
+def _extract_static_signs_sync(
+    video_path: str, shot_cuts: list[float], max_budget_sec: float = 25.0
+) -> list[tuple[float, float, str]]:
+    """Two-Stage Cascade: fast 640px det-only stability check -> targeted rec on cropped signs."""
+    global _rapidocr_engine
+    try:
+        import cv2
+        from rapidocr import RapidOCR
+    except ImportError:
+        return []
+
+    if _rapidocr_engine is None:
+        try:
+            _rapidocr_engine = RapidOCR()
+        except Exception:
+            return []
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return []
+
+    scenes = [
+        (shot_cuts[i], shot_cuts[i + 1])
+        for i in range(len(shot_cuts) - 1)
+        if (shot_cuts[i + 1] - shot_cuts[i]) >= 1.5
+    ]
+    if len(scenes) > 45:
+        step = len(scenes) / 45.0
+        scenes = [scenes[int(i * step)] for i in range(45)]
+
+    deadline = time.monotonic() + max_budget_sec
+    events: list[tuple[float, float, str]] = []
+    try:
+        for s_i, e_i in scenes:
+            if time.monotonic() > deadline:
+                break
+            frames = []
+            for offset in (0.4, 1.1):
+                cap.set(cv2.CAP_PROP_POS_MSEC, (s_i + offset) * 1000.0)
+                ok, frm = cap.read()
+                if not ok or frm is None:
+                    break
+                h, w = frm.shape[:2]
+                scale = 640.0 / max(1, w)
+                resized = cv2.resize(frm, (640, max(64, int(h * scale))))
+                frames.append(resized[: int(resized.shape[0] * 0.78), :])
+            if len(frames) != 2:
+                continue
+
+            det_a = _rapidocr_engine(frames[0], use_det=True, use_cls=False, use_rec=False)
+            boxes_a = getattr(det_a, "boxes", None)
+            if not is_valid_sign_frame(boxes_a, frames[0].shape[0]):
+                continue
+            det_b = _rapidocr_engine(frames[1], use_det=True, use_cls=False, use_rec=False)
+            boxes_b = getattr(det_b, "boxes", None)
+            if not is_valid_sign_frame(boxes_b, frames[1].shape[0]):
+                continue
+
+            stable_boxes = _boxes_overlap_significantly(boxes_a, boxes_b, min_iou=0.5)
+            if not stable_boxes:
+                continue
+
+            kept: list[str] = []
+            for x1, y1, x2, y2 in stable_boxes:
+                if (y2 - y1) < 18:
+                    continue
+                crop = frames[0][y1:y2, x1:x2]
+                rec_out = _rapidocr_engine(crop, use_det=False, use_cls=False, use_rec=True)
+                txts = getattr(rec_out, "txts", None) or []
+                scores = getattr(rec_out, "scores", None) or []
+                for idx_t, txt in enumerate(txts):
+                    sc = float(scores[idx_t]) if idx_t < len(scores) else 1.0
+                    cleaned = str(txt).strip()
+                    if sc >= 0.75 and _CJK_SIGN_RE.search(cleaned):
+                        kept.append(cleaned)
+            if not kept:
+                continue
+            merged = " ".join(kept)
+            if events and events[-1][2] == merged and (s_i - events[-1][1]) <= 0.5:
+                events[-1] = (events[-1][0], e_i, merged)
+            else:
+                events.append((s_i, e_i, merged))
+    except Exception:
+        return events
+    finally:
+        cap.release()
+    return events
+
+
+async def extract_static_sign_events(
+    video_path: str, shot_cuts: list[float]
+) -> list[tuple[float, float, str]]:
+    """Run Two-Stage Cascade RapidOCR sign extraction with a 30s hard timeout."""
+    if not shot_cuts or not os.path.exists(video_path):
+        return []
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_extract_static_signs_sync, video_path, shot_cuts, 25.0),
+            timeout=30.0,
+        )
+    except Exception:
+        return []
+
+
 def is_ffmpeg_available() -> bool:
     """Return True if both ffmpeg and ffprobe are installed on PATH."""
     return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
