@@ -817,7 +817,7 @@ async def refine_blocks_with_gemini(
                 "Never delete a separate speaker's reaction/question inside a cue (e.g. preserve 'Did he say precious?') and never drop a sentence subject like 'I'. "
                 'If two speakers exchange rapid lines in one cue, format as "- Line 1\\n- Line 2". '
                 'Set text to "" ONLY for pure ASR hallucinations, untranslated foreign song noise, or exact duplicates. '
-                f"Keep normal cues verbatim; ONLY trim filler words on cues with condense:true to bring them <=20 CPS, and keep grammatical continuity if a sentence continues into the next ID. Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
+                f"Keep normal cues verbatim; for cues with condense:true, MUST trim filler/redundant words to stay <=20 CPS while keeping grammatical continuity if a sentence continues into the next ID. Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
                 'Return ONLY a JSON array of {"id": number, "text": string}.\n'
                 + (f"Read-only context:\n{json.dumps(ctx_cues)}\n" if ctx_cues else "")
                 + f"Edit these cues:\n{json.dumps(edit_cues)}"

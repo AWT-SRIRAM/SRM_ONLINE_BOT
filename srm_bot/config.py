@@ -48,12 +48,13 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ALLOWED_USERS = _parse_int_list(os.getenv("ALLOWED_USERS", ""))
 
 # Cloud AI Backends
-# ASR_BACKEND: "groq" (free tier), "deepgram" ($200 free credit), or "local" (CPU faster-whisper)
-ASR_BACKEND = os.getenv("ASR_BACKEND", "groq").strip().lower() or "groq"
+# ASR_BACKEND: "deepgram" ($200 free credit, diarized), "groq" (free tier), or "local" (CPU faster-whisper)
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "").strip()
 DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-2").strip() or "nova-2"
+_DEFAULT_ASR = "deepgram" if DEEPGRAM_API_KEY else "groq"
+ASR_BACKEND = os.getenv("ASR_BACKEND", _DEFAULT_ASR).strip().lower() or _DEFAULT_ASR
 LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small").strip() or "small"
 
 # TRANSLATE_BACKEND: "google", "gemini", "nllb", or "groq"
