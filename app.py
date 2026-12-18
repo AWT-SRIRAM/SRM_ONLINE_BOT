@@ -190,18 +190,7 @@ with gr.Blocks(title="SRM Subtitle Converter") as demo:
     btn.click(fn=convert_sync, inputs=[file_in, mode_in], outputs=file_out)
 
 if __name__ == "__main__":
-    port = int(os.getenv("PORT", "7860"))
-    try:
-        from fastapi import FastAPI
-        import uvicorn
-
-        web_app = FastAPI()
-
-        @web_app.get("/health")
-        def _health():
-            return {"status": "ok"}
-
-        gr.mount_gradio_app(web_app, demo, path="/")
-        uvicorn.run(web_app, host="0.0.0.0", port=port)
-    except Exception:
-        demo.launch(server_name="0.0.0.0", server_port=port)
+    demo.launch(
+        server_name="0.0.0.0",
+        server_port=int(os.getenv("PORT", "7860")),
+    )
