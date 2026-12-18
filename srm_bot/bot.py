@@ -15,6 +15,7 @@ from pyrogram.types import (
 )
 
 from .asr_engine import get_last_asr_status, transcribe_audio
+from .cache_utils import audio_sha256, get_cached_ass, save_cached_ass
 from .config import (
     ALLOWED_USERS,
     API_HASH,
@@ -589,6 +590,7 @@ def create_bot() -> Client:
                                     f"✅ **Found embedded subtitle track** (`{len(blocks)}` lines) — skipping ASR!",
                                 )
 
+                        audio_hash = ""
                         if not blocks:
                             use_mp3 = ASR_BACKEND in {"groq", "deepgram"}
                             audio_ext = "mp3" if use_mp3 else "wav"
@@ -602,6 +604,25 @@ def create_bot() -> Client:
                                 prefer_english=(mode == "ass"),
                                 as_mp3=use_mp3,
                             )
+                            if mode == "ass":
+                                audio_hash = audio_sha256(audio_path)
+                                cached_ass = get_cached_ass(audio_hash)
+                                if cached_ass is not None:
+                                    out_path = os.path.join(
+                                        DOWNLOAD_DIR, f"{safe_stem}_{message.id}.ass"
+                                    )
+                                    shutil.copy2(cached_ass, out_path)
+                                    elapsed_s = time.time() - job_start
+                                    await safe_edit(status, "📤 **Uploading cached `.ass`...**")
+                                    await message.reply_document(
+                                        document=out_path,
+                                        caption=f"📄 **{safe_stem}.ass**\nEnglish Styled ASS (cached) · `{elapsed_s:.1f}s`",
+                                    )
+                                    try:
+                                        await status.delete()
+                                    except Exception:
+                                        pass
+                                    return
 
                             await safe_edit(status, "🎤 **Transcribing speech...**")
                             segments, detected_lang = await transcribe_audio(
@@ -646,6 +667,8 @@ def create_bot() -> Client:
                         asr_note = get_last_asr_status() if source_method == "transcribed" else "ASR: embedded"
                         full_status = f"{asr_note} | {gemini_status}" if gemini_status else asr_note
                         write_ass_file(blocks, out_path, status_comment=full_status)
+                        if source_method == "transcribed" and audio_hash:
+                            save_cached_ass(audio_hash, out_path)
                         elapsed_s = time.time() - job_start
                         caption = (
                             f"📄 **{display_out}**\n"

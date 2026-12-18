@@ -52,9 +52,17 @@ ALLOWED_USERS = _parse_int_list(os.getenv("ALLOWED_USERS", ""))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "").strip()
-DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-2").strip() or "nova-2"
+DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-3").strip() or "nova-3"
+DEEPGRAM_ENABLE_KEYTERMS = _parse_bool(os.getenv("DEEPGRAM_ENABLE_KEYTERMS"), False)
 _DEFAULT_ASR = "deepgram" if DEEPGRAM_API_KEY else "groq"
 ASR_BACKEND = os.getenv("ASR_BACKEND", _DEFAULT_ASR).strip().lower() or _DEFAULT_ASR
+ASR_PROVIDER_ORDER = [
+    p.strip().lower()
+    for p in os.getenv("ASR_PROVIDER_ORDER", f"{ASR_BACKEND},groq,local").split(",")
+    if p.strip()
+]
+ASR_PROVIDER_ORDER = [p for i, p in enumerate(ASR_PROVIDER_ORDER) if p not in ASR_PROVIDER_ORDER[:i]]
+ENABLE_LOCAL_WHISPER = _parse_bool(os.getenv("ENABLE_LOCAL_WHISPER"), True)
 LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small").strip() or "small"
 
 # TRANSLATE_BACKEND: "google", "gemini", "nllb", or "groq"
@@ -81,6 +89,8 @@ SUBPROCESS_TIMEOUT = _parse_int(os.getenv("SUBPROCESS_TIMEOUT"), 300)
 # Working directory for temporary media downloads
 DOWNLOAD_DIR = os.getenv("DOWNLOAD_DIR", os.path.join(os.getcwd(), "downloads"))
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+CACHE_DIR = os.getenv("SRM_CACHE_DIR", os.path.join(DOWNLOAD_DIR, "sub_cache"))
+MAX_EPS_PER_USER_PER_DAY = _parse_int(os.getenv("MAX_EPS_PER_USER_PER_DAY"), 0)
 
 # Subtitle formatting & timing rules (Netflix TTSG calibrated)
 SUBTITLE_OFFSET = 0.0

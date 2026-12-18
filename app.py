@@ -8,6 +8,7 @@ import uuid
 import gradio as gr
 
 from srm_bot.asr_engine import get_last_asr_status, transcribe_audio
+from srm_bot.cache_utils import audio_sha256, get_cached_ass, save_cached_ass
 from srm_bot.bot import run_bot
 from srm_bot.config import (
     ASR_BACKEND,
@@ -71,6 +72,7 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
                     sample = " ".join(b[2] for b in blocks[:25])
                     detected_lang = detect_subtitle_language(sample)
 
+            audio_hash = ""
             if not blocks:
                 use_mp3 = ASR_BACKEND in {"groq", "deepgram"}
                 audio_ext = "mp3" if use_mp3 else "wav"
@@ -81,6 +83,14 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
                     prefer_english=(mode == "ass"),
                     as_mp3=use_mp3,
                 )
+                if mode == "ass":
+                    audio_hash = audio_sha256(audio_path)
+                    cached_ass = get_cached_ass(audio_hash)
+                    if cached_ass is not None:
+                        base = os.path.splitext(upload_name)[0]
+                        out_path = os.path.join(DOWNLOAD_DIR, f"{base}.ass")
+                        shutil.copy2(cached_ass, out_path)
+                        return out_path
                 segments, detected_lang = await transcribe_audio(
                     audio_path,
                     language="en" if mode == "ass" else None,
@@ -118,6 +128,8 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
             asr_note = get_last_asr_status() if not is_sub else "ASR: subtitle-input"
             full_status = f"{asr_note} | {gemini_status}" if gemini_status else asr_note
             write_ass_file(blocks, out_path, status_comment=full_status)
+            if not is_sub and audio_hash:
+                save_cached_ass(audio_hash, out_path)
         else:
             texts = [t for _, _, t in blocks]
             translated = await translate_to_tamil(texts, detected_lang)
@@ -178,7 +190,18 @@ with gr.Blocks(title="SRM Subtitle Converter") as demo:
     btn.click(fn=convert_sync, inputs=[file_in, mode_in], outputs=file_out)
 
 if __name__ == "__main__":
-    demo.launch(
-        server_name="0.0.0.0",
-        server_port=int(os.getenv("PORT", "7860")),
-    )
+    port = int(os.getenv("PORT", "7860"))
+    try:
+        from fastapi import FastAPI
+        import uvicorn
+
+        web_app = FastAPI()
+
+        @web_app.get("/health")
+        def _health():
+            return {"status": "ok"}
+
+        gr.mount_gradio_app(web_app, demo, path="/")
+        uvicorn.run(web_app, host="0.0.0.0", port=port)
+    except Exception:
+        demo.launch(server_name="0.0.0.0", server_port=port)

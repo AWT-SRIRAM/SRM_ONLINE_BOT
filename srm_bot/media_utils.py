@@ -44,6 +44,33 @@ async def detect_scene_cuts(video_path: str) -> list[float]:
 _rapidocr_engine = None
 
 
+def has_lower_third_text(
+    det_output,
+    min_score: float = 0.72,
+    min_height_px: int = 16,
+    min_aspect_ratio: float = 2.0,
+) -> bool:
+    """Return True only when RapidOCR detection boxes look like real horizontal text strips."""
+    boxes = getattr(det_output, "boxes", None)
+    scores = getattr(det_output, "scores", None)
+    if boxes is None or len(boxes) == 0:
+        return False
+    for idx, poly in enumerate(boxes):
+        score = float(scores[idx]) if scores is not None and idx < len(scores) else 1.0
+        if score < min_score:
+            continue
+        try:
+            xs = [float(pt[0]) for pt in poly]
+            ys = [float(pt[1]) for pt in poly]
+            width = max(xs) - min(xs)
+            height = max(ys) - min(ys)
+            if height >= min_height_px and width >= (height * min_aspect_ratio):
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def _detect_bottom_text_sync(
     video_path: str,
     shot_cuts: list[float],
@@ -107,31 +134,8 @@ def _detect_bottom_text_sync(
                     bottom_strip, (640, max(32, int(bottom_strip.shape[0] * scale)))
                 )
             out = _rapidocr_engine(bottom_strip, use_det=True, use_cls=False, use_rec=False)
-            boxes = getattr(out, "boxes", None)
-            if boxes is None or len(boxes) == 0:
+            if not has_lower_third_text(out):
                 continue
-            scores = getattr(out, "scores", None)
-            if scores is not None and len(scores) > 0:
-                if not any(float(sc) >= 0.65 for sc in scores):
-                    continue
-            # Require horizontal text-line geometry (width >= 2.2 * height and height >= 12px)
-            # or >=2 distinct boxes so glowing bokeh/firefly particles don't trigger {\an8}
-            try:
-                text_boxes = 0
-                has_wide_line = False
-                for b in boxes:
-                    xs = [pt[0] for pt in b]
-                    ys = [pt[1] for pt in b]
-                    bw = max(xs) - min(xs)
-                    bh = max(ys) - min(ys)
-                    if bh >= 12.0 and bw >= 24.0:
-                        text_boxes += 1
-                        if bw >= 2.2 * bh:
-                            has_wide_line = True
-                if not has_wide_line and text_boxes < 2:
-                    continue
-            except Exception:
-                pass
             occupied.append((start_s, end_s))
     except Exception:
         return occupied

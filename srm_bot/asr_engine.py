@@ -10,8 +10,10 @@ import aiohttp
 
 from .config import (
     ASR_BACKEND,
+    ASR_PROVIDER_ORDER,
     DEEPGRAM_API_KEY,
     DEEPGRAM_MODEL,
+    ENABLE_LOCAL_WHISPER,
     GROQ_API_KEY,
     GROQ_WHISPER_MODEL,
     LOCAL_WHISPER_MODEL,
@@ -44,6 +46,7 @@ _LANG_NAME_TO_CODE = {
 
 _local_whisper_model = None
 _last_asr_status = ""
+_last_deepgram_arch = "latest"
 
 
 def get_last_asr_status() -> str:
@@ -309,6 +312,11 @@ async def _transcribe_deepgram(
         for w in raw_words
         if (w.get("punctuated_word") or w.get("word", "")).strip()
     ]
+    global _last_deepgram_arch
+    _last_deepgram_arch = (
+        data.get("metadata", {}).get("diarize_info", {}).get("arch")
+        or "latest"
+    )
     if not words:
         return [], detected
     return [
@@ -487,44 +495,45 @@ async def transcribe_audio(
     if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
         raise RuntimeError("Extracted audio file is empty. Please try another media file.")
 
-    if ASR_BACKEND == "local":
-        segments, detected = await asyncio.to_thread(_transcribe_local_sync, audio_path, language)
-        _last_asr_status = "ASR: local-whisper"
-    elif ASR_BACKEND == "deepgram":
-        if DEEPGRAM_API_KEY:
-            try:
+    failures: list[str] = []
+    segments: list[SegmentItem] = []
+    detected = language or "en"
+    chosen_tag = ""
+
+    for provider in ASR_PROVIDER_ORDER:
+        try:
+            if provider == "deepgram":
+                if not DEEPGRAM_API_KEY:
+                    raise RuntimeError("no DEEPGRAM_API_KEY")
                 segments, detected = await _transcribe_deepgram(audio_path, language)
-                _last_asr_status = "ASR: deepgram (diarize=latest)"
-            except Exception as dg_err:
-                if GROQ_API_KEY:
-                    segments, detected = await _transcribe_groq(audio_path, language)
-                    _last_asr_status = f"ASR: groq (deepgram failed: {str(dg_err)[:60]})"
-                else:
-                    raise
-        elif GROQ_API_KEY:
-            segments, detected = await _transcribe_groq(audio_path, language)
-            _last_asr_status = "ASR: groq (no DEEPGRAM_API_KEY)"
-        else:
-            segments, detected = await _transcribe_deepgram(audio_path, language)
-            _last_asr_status = "ASR: deepgram (diarize=latest)"
-    else:
-        # Default: groq, with runtime fallback to deepgram if both keys are configured
-        if GROQ_API_KEY:
-            try:
+                chosen_tag = f"deepgram (diarize={_last_deepgram_arch})"
+            elif provider == "groq":
+                if not GROQ_API_KEY:
+                    raise RuntimeError("no GROQ_API_KEY")
                 segments, detected = await _transcribe_groq(audio_path, language)
-                _last_asr_status = f"ASR: groq (ASR_BACKEND={ASR_BACKEND})"
-            except Exception as groq_err:
-                if DEEPGRAM_API_KEY:
-                    segments, detected = await _transcribe_deepgram(audio_path, language)
-                    _last_asr_status = f"ASR: deepgram (groq failed: {str(groq_err)[:60]})"
-                else:
-                    raise
-        elif DEEPGRAM_API_KEY:
-            segments, detected = await _transcribe_deepgram(audio_path, language)
-            _last_asr_status = "ASR: deepgram (no GROQ_API_KEY)"
-        else:
-            segments, detected = await _transcribe_groq(audio_path, language)
-            _last_asr_status = "ASR: groq"
+                chosen_tag = "groq"
+            elif provider == "local" and ENABLE_LOCAL_WHISPER:
+                segments, detected = await asyncio.to_thread(_transcribe_local_sync, audio_path, language)
+                chosen_tag = f"local-whisper ({LOCAL_WHISPER_MODEL}-int8)"
+            else:
+                continue
+
+            if segments:
+                break
+            raise RuntimeError("returned 0 segments")
+        except Exception as exc:
+            short_err = str(exc).replace("\n", " ")[:90]
+            failures.append(f"{provider}={short_err}")
+            segments = []
+
+    if not segments:
+        raise RuntimeError(f"All ASR providers failed: {' | '.join(failures)}")
+
+    _last_asr_status = (
+        f"ASR: {chosen_tag} [fallback: {'; '.join(failures)}]"
+        if failures
+        else f"ASR: {chosen_tag}"
+    )
 
     vad_mask = await asyncio.to_thread(_extract_vad_mask_sync, audio_path)
     if vad_mask and segments:
