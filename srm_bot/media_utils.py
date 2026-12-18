@@ -214,6 +214,25 @@ def _boxes_overlap_significantly(boxes_a, boxes_b, min_iou: float = 0.5) -> list
     return stable
 
 
+def get_sign_scan_timestamps(shot_cuts: list[float], video_dur: float = 1500.0) -> list[tuple[float, float, int]]:
+    """Combine FFmpeg shot cuts (max_boxes=4) with a 1.5s post-OP sweep (80s-140s, max_boxes=6)."""
+    intervals: list[tuple[float, float, int]] = []
+    for i in range(len(shot_cuts) - 1):
+        if (shot_cuts[i + 1] - shot_cuts[i]) >= 1.5:
+            intervals.append((shot_cuts[i], shot_cuts[i + 1], 4))
+    if len(intervals) > 35:
+        step = len(intervals) / 35.0
+        intervals = [intervals[int(i * step)] for i in range(35)]
+
+    win_start, win_end = 80.0, min(140.0, video_dur)
+    t = win_start
+    while t + 1.5 <= win_end:
+        intervals.append((t, t + 1.5, 6))
+        t += 1.5
+    intervals.sort(key=lambda x: x[0])
+    return intervals
+
+
 def _extract_static_signs_sync(
     video_path: str, shot_cuts: list[float], max_budget_sec: float = 25.0
 ) -> list[tuple[float, float, str]]:
@@ -235,19 +254,15 @@ def _extract_static_signs_sync(
     if not cap.isOpened():
         return []
 
-    scenes = [
-        (shot_cuts[i], shot_cuts[i + 1])
-        for i in range(len(shot_cuts) - 1)
-        if (shot_cuts[i + 1] - shot_cuts[i]) >= 1.5
-    ]
-    if len(scenes) > 45:
-        step = len(scenes) / 45.0
-        scenes = [scenes[int(i * step)] for i in range(45)]
+    fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    frame_cnt = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0
+    video_dur = (frame_cnt / fps) if (fps > 0 and frame_cnt > 0) else 1500.0
+    scenes = get_sign_scan_timestamps(shot_cuts, video_dur)
 
     deadline = time.monotonic() + max_budget_sec
     events: list[tuple[float, float, str]] = []
     try:
-        for s_i, e_i in scenes:
+        for s_i, e_i, max_b in scenes:
             if time.monotonic() > deadline:
                 break
             frames = []
@@ -265,11 +280,11 @@ def _extract_static_signs_sync(
 
             det_a = _rapidocr_engine(frames[0], use_det=True, use_cls=False, use_rec=False)
             boxes_a = getattr(det_a, "boxes", None)
-            if not is_valid_sign_frame(boxes_a, frames[0].shape[0]):
+            if not is_valid_sign_frame(boxes_a, frames[0].shape[0], max_boxes=max_b):
                 continue
             det_b = _rapidocr_engine(frames[1], use_det=True, use_cls=False, use_rec=False)
             boxes_b = getattr(det_b, "boxes", None)
-            if not is_valid_sign_frame(boxes_b, frames[1].shape[0]):
+            if not is_valid_sign_frame(boxes_b, frames[1].shape[0], max_boxes=max_b):
                 continue
 
             stable_boxes = _boxes_overlap_significantly(boxes_a, boxes_b, min_iou=0.5)

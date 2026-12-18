@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from srm_bot.asr_engine import _summarize_diarization
-from srm_bot.media_utils import is_valid_sign_frame
+from srm_bot.media_utils import get_sign_scan_timestamps, is_valid_sign_frame
 from srm_bot.qc_audit import audit_ass_cues, format_audit_comment
 from srm_bot.subtitle_utils import (
     WordItem,
@@ -13,8 +13,10 @@ from srm_bot.subtitle_utils import (
     _sanitize_ass_text,
     borrow_lead_in_and_snap_starts,
     format_speaker_turns,
+    is_echo_duplicate,
     protect_cue_boundaries,
     repair_orphan_splits,
+    sanitize_after_gemini,
     write_ass_file,
 )
 
@@ -106,6 +108,13 @@ class TestDeepgramQC(unittest.TestCase):
                 _normalize_dual_speaker("Where is he? -Captain, above you!"),
                 "- Where is he?\\N- Captain, above you!",
             )
+            scans = get_sign_scan_timestamps([10.0, 25.0], video_dur=200.0)
+            post_op = [x for x in scans if 80.0 <= x[0] < 140.0 and x[2] == 6]
+            self.assertTrue(len(post_op) >= 35)
+            self.assertTrue(is_echo_duplicate("Look, we have to call Knuckle", "Call Knuckle to change our spot") is False)
+            self.assertTrue(is_echo_duplicate("She's gonna stab you in the back!", "She's gonna stab you in the back."))
+            san = sanitize_after_gemini([(0.0, 2.0, "chimera ants are strong.")], ["Chimera Ants"])
+            self.assertEqual(san[0][2], "Chimera Ants are strong.")
         finally:
             if os.path.exists(p):
                 os.remove(p)

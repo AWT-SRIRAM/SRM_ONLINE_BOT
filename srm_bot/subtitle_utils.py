@@ -959,10 +959,42 @@ async def _generate_episode_glossary(
                                 parts.append(f"Glossary: {', '.join(terms)}")
                             if nxt:
                                 parts.append(f"Next episode title: {nxt}")
-                            return ". ".join(parts)
+                            return ". ".join(parts), terms
             except Exception:
                 continue
-    return ""
+    return "", []
+
+
+def is_echo_duplicate(prev_text: str, curr_text: str, threshold: float = 0.60) -> bool:
+    """Reject 2nd-pass CPS rewrites that copy >=60% of an adjacent cue's words."""
+    clean = lambda s: set(re.findall(r"[a-z0-9']+", re.sub(r"\{[^}]*\}", "", s).lower()))
+    a, b = clean(prev_text), clean(curr_text)
+    if not a or not b:
+        return False
+    return (len(a & b) / min(len(a), len(b))) >= threshold
+
+
+def sanitize_after_gemini(
+    blocks: list[tuple[float, float, str]],
+    glossary_terms: list[str] | None = None,
+    max_chars_per_line: int = MAX_CHARS_PER_LINE,
+) -> list[tuple[float, float, str]]:
+    """Deterministically enforce italic tag closure, inline hyphens, and glossary casing."""
+    glossary_patterns = [
+        (re.compile(rf"\b{re.escape(term.strip())}\b", re.IGNORECASE), term.strip())
+        for term in (glossary_terms or [])
+        if len(term.strip()) >= 3
+    ]
+    out: list[tuple[float, float, str]] = []
+    for s, e, text in blocks:
+        t = _sanitize_ass_text(text)
+        dual = _normalize_dual_speaker(t, max_chars_per_line)
+        if dual is not None:
+            t = dual
+        for pat, canonical in glossary_patterns:
+            t = pat.sub(canonical, t)
+        out.append((s, e, t))
+    return out
 
 
 async def condense_over_cps_with_gemini(
@@ -1037,6 +1069,10 @@ async def condense_over_cps_with_gemini(
                                     cid = item.get("id")
                                     nt = str(item.get("text", "")).strip()
                                     if isinstance(cid, int) and 0 <= cid < len(out) and nt:
+                                        prev_t = out[cid - 1][2] if cid > 0 else ""
+                                        next_t = out[cid + 1][2] if cid + 1 < len(out) else ""
+                                        if (prev_t and is_echo_duplicate(prev_t, nt)) or (next_t and is_echo_duplicate(next_t, nt)):
+                                            continue
                                         has_top = out[cid][2].startswith("{\\an8}")
                                         has_italic = "{\\i1}" in out[cid][2]
                                         dual = _normalize_dual_speaker(nt, max_chars_per_line)
@@ -1163,7 +1199,7 @@ async def refine_blocks_with_gemini(
     import asyncio
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
-        glossary_note = await _generate_episode_glossary(refined, media_context, keys, models, session)
+        glossary_note, glossary_terms = await _generate_episode_glossary(refined, media_context, keys, models, session)
         ctx_prefix = " | ".join(x for x in (f"Media context: {media_context}" if media_context else "", glossary_note) if x)
         async def _process_range(s_idx: int, e_idx: int) -> None:
             nonlocal applied_batches, total_batches, used_model, last_err
@@ -1305,7 +1341,7 @@ async def refine_blocks_with_gemini(
             end_idx = min(start_idx + batch_size, len(refined))
             await _process_range(start_idx, end_idx)
 
-    out = [(s, e, t) for s, e, t in refined if t.strip()]
+    out = sanitize_after_gemini([(s, e, t) for s, e, t in refined if t.strip()], glossary_terms, max_chars_per_line)
     status = (
         f"Gemini: OK ({used_model}, {applied_batches}/{total_batches} batches)"
         if applied_batches > 0
