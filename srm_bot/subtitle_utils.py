@@ -227,7 +227,14 @@ def parse_srt_text(content: str) -> list[tuple[float, float, str]]:
                 blocks.append((start, end, text))
         except Exception:
             continue
-    return blocks
+    deduped: list[tuple[float, float, str]] = []
+    seen_keys: set[tuple[int, int, str]] = set()
+    for s, e, t in blocks:
+        key = (int(round(s * 50)), int(round(e * 50)), " ".join(t.split()).lower())
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped.append((s, e, t))
+    return deduped
 
 
 def parse_srt(path: str) -> list[tuple[float, float, str]]:
@@ -260,7 +267,14 @@ def parse_ass_text(content: str) -> list[tuple[float, float, str]]:
                 blocks.append((start, end, text))
         except Exception:
             continue
-    return blocks
+    deduped: list[tuple[float, float, str]] = []
+    seen_keys: set[tuple[int, int, str]] = set()
+    for s, e, t in blocks:
+        key = (int(round(s * 50)), int(round(e * 50)), " ".join(t.split()).lower())
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped.append((s, e, t))
+    return deduped
 
 
 def parse_ass(path: str) -> list[tuple[float, float, str]]:
@@ -460,7 +474,14 @@ def create_balanced_blocks(
         if not is_hallucinated_text(block_text.replace("\\N", " ")):
             blocks.append((cur_start, cur_end or cur_start, block_text))
 
-    return blocks
+    deduped: list[tuple[float, float, str]] = []
+    seen_keys: set[tuple[int, int, str]] = set()
+    for s, e, t in blocks:
+        key = (int(round(s * 50)), int(round(e * 50)), " ".join(t.split()).lower())
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped.append((s, e, t))
+    return deduped
 
 
 def apply_timing_rules(
@@ -630,11 +651,25 @@ async def refine_blocks_with_gemini(
 ) -> tuple[list[tuple[float, float, str]], str]:
     """ID-locked 70-cue Gemini editorial polish pass; returns (polished_blocks, status_comment)."""
     if not blocks:
-        return blocks, "Gemini: SKIPPED (no cues)"
+        deduped: list[tuple[float, float, str]] = []
+    seen_keys: set[tuple[int, int, str]] = set()
+    for s, e, t in blocks:
+        key = (int(round(s * 50)), int(round(e * 50)), " ".join(t.split()).lower())
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped.append((s, e, t))
+    return deduped, "Gemini: SKIPPED (no cues)"
     raw_keys = os.getenv("GEMINI_API_KEY", "").strip()
     keys = [k.strip() for k in re.split(r"[,;\s]+", raw_keys) if k.strip()]
     if not keys:
-        return blocks, "Gemini: SKIPPED (no GEMINI_API_KEY)"
+        deduped: list[tuple[float, float, str]] = []
+    seen_keys: set[tuple[int, int, str]] = set()
+    for s, e, t in blocks:
+        key = (int(round(s * 50)), int(round(e * 50)), " ".join(t.split()).lower())
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped.append((s, e, t))
+    return deduped, "Gemini: SKIPPED (no GEMINI_API_KEY)"
 
     refined = list(blocks)
     batch_size = 70
