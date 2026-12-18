@@ -620,7 +620,7 @@ def create_bot() -> Client:
                     if mode == "ass":
                         display_out = f"{safe_stem}.ass"
                         gemini_status = None
-                        if not is_sub_input:
+                        if source_method == "transcribed":
                             blocks, gemini_status = await refine_blocks_with_gemini(
                                 blocks, media_context=file_name, max_chars_per_line=MAX_CHARS_PER_LINE
                             )
