@@ -622,7 +622,7 @@ def create_bot() -> Client:
                         gemini_status = None
                         if source_method == "transcribed":
                             blocks, gemini_status = await refine_blocks_with_gemini(
-                                blocks, media_context=file_name, max_chars_per_line=MAX_CHARS_PER_LINE
+                                blocks, media_context=raw_name, max_chars_per_line=MAX_CHARS_PER_LINE
                             )
                             blocks = apply_timing_rules(blocks)
                         out_path = os.path.join(
