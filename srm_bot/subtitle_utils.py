@@ -513,7 +513,9 @@ def apply_timing_rules(
             extra = min(CPS_EXTENSION_LIMIT, needed - dur)
             e += max(0.0, extra)
 
-        # Enforce minimum duration
+        # Enforce minimum duration & clamp orphan short cues (<3 words hanging >2.5s)
+        if len(plain.split()) < 3 and (e - s) > 2.5:
+            e = s + 1.5
         if (e - s) < MIN_DURATION:
             e = s + MIN_DURATION
 
@@ -544,11 +546,16 @@ def write_ass_file(
 ) -> None:
     """Write styled ASS subtitle file."""
     lines = []
+    prev_ended_sentence = True
     for start, end, text in blocks:
         clean = text.strip()
         if not clean:
             continue
-        formatted = clean[0].upper() + clean[1:] if len(clean) > 1 else clean.upper()
+        if prev_ended_sentence and clean[0].islower():
+            formatted = clean[0].upper() + clean[1:] if len(clean) > 1 else clean.upper()
+        else:
+            formatted = clean
+        prev_ended_sentence = clean.replace("\\N", " ").rstrip("\"'").endswith((".", "!", "?"))
         sanitized = formatted.replace("{", "(").replace("}", ")")
         lines.append(
             f"Dialogue: 0,{format_ass_timestamp(start)},{format_ass_timestamp(end)},Default,,0,0,0,,{sanitized}"
