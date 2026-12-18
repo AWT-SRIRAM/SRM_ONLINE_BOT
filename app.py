@@ -20,6 +20,7 @@ from srm_bot.subtitle_utils import (
     create_balanced_blocks,
     detect_subtitle_language,
     parse_subtitle_file,
+    refine_blocks_with_gemini,
     write_ass_file,
     write_srt_file,
 )
@@ -89,10 +90,17 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
         if not blocks:
             raise gr.Error("No speech or subtitle text detected.")
 
+        gemini_status = None
+        if not is_sub and mode == "ass":
+            blocks, gemini_status = await refine_blocks_with_gemini(
+                blocks, media_context=upload_name, max_chars_per_line=MAX_CHARS_PER_LINE
+            )
+            blocks = apply_timing_rules(blocks)
+
         base = os.path.splitext(upload_name)[0]
         if mode == "ass":
             out_path = os.path.join(DOWNLOAD_DIR, f"{base}.ass")
-            write_ass_file(blocks, out_path)
+            write_ass_file(blocks, out_path, status_comment=gemini_status)
         else:
             texts = [t for _, _, t in blocks]
             translated = await translate_to_tamil(texts, detected_lang)

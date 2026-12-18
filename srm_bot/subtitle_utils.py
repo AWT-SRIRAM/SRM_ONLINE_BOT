@@ -1,7 +1,10 @@
 """Subtitle formatting, timing, parsing, and ASS/SRT/VTT generation utilities."""
 
 from dataclasses import dataclass
+import json
+import os
 import re
+import aiohttp
 
 try:
     from langdetect import DetectorFactory, detect
@@ -16,12 +19,38 @@ from .config import (
     END_PADDING,
     FRAME_GAP,
     MAX_CHARS_PER_LINE,
+    MAX_CONTINUOUS_DURATION,
     MAX_CPS,
     MAX_DURATION,
     MAX_SILENCE_GAP,
     MIN_DURATION,
     SUBTITLE_OFFSET,
 )
+
+_HALLUCINATION_PATTERNS = [
+    re.compile(r"^(?:the end\.?\s*)+$", re.I),
+    re.compile(r"^thank you for watching\.?$", re.I),
+    re.compile(r"^thanks for watching\.?$", re.I),
+    re.compile(r"^subscribe\.?$", re.I),
+    re.compile(r"^[A-Za-z]*([A-Za-z])\1{3,}[!?]*$"),
+    re.compile(r"ご\s*視\s*聴\s*あ\s*り\s*が\s*と\s*う\s*ご\s*ざ\s*い\s*ま\s*し\s*た"),
+    re.compile(
+        r"^(?:ah|oh|ha|uh|eh|hm|gah|ugh|agh|nngh)[!?.…,\s]*(?:\b(?:ah|oh|ha|uh|eh|hm|gah|ugh|agh|nngh)[!?.…,\s]*){2,}$",
+        re.I,
+    ),
+    re.compile(r"^[.,!?\-\s]+$"),
+]
+_REPETITION_LOOP_RE = re.compile(r"\b(\w+(?:\s+\w+){0,3})\b(?:\s+\1){2,}", re.I)
+
+
+def is_hallucinated_text(text: str) -> bool:
+    """Return True for Whisper decoder loops, outro hallucinations, and scream repeats."""
+    cleaned = text.strip()
+    if not cleaned:
+        return True
+    if _REPETITION_LOOP_RE.search(cleaned):
+        return True
+    return any(p.search(cleaned) for p in _HALLUCINATION_PATTERNS)
 
 
 @dataclass
@@ -269,16 +298,20 @@ def _find_best_split(words: list[str], cpl: int = MAX_CHARS_PER_LINE) -> tuple[s
                 break
         return " ".join(words[:best_i]), " ".join(words[best_i:])
 
+    def _pick(cands):
+        # Bottom-heavy pyramid preference (l1 <= l2) on ties
+        return min(cands, key=lambda x: (abs(len(x[1]) - len(x[2])), 0 if len(x[1]) <= len(x[2]) else 1))
+
     # Priority 1: sentence-ending punctuation
     p1 = [s for s in valid_splits if s[1][-1] in ".!?"]
     if p1:
-        best = min(p1, key=lambda x: abs(len(x[1]) - len(x[2])))
+        best = _pick(p1)
         return best[1], best[2]
 
     # Priority 2: comma or semicolon
     p2 = [s for s in valid_splits if s[1][-1] in ",;"]
     if p2:
-        best = min(p2, key=lambda x: abs(len(x[1]) - len(x[2])))
+        best = _pick(p2)
         return best[1], best[2]
 
     # Priority 3: conjunctions/prepositions at start of line 2
@@ -288,7 +321,7 @@ def _find_best_split(words: list[str], cpl: int = MAX_CHARS_PER_LINE) -> tuple[s
     }
     p3 = [s for s in valid_splits if words[s[0]].lower() in conjunctions]
     if p3:
-        best = min(p3, key=lambda x: abs(len(x[1]) - len(x[2])))
+        best = _pick(p3)
         return best[1], best[2]
 
     # Priority 4: avoid weak trailing words on line 1
@@ -298,11 +331,11 @@ def _find_best_split(words: list[str], cpl: int = MAX_CHARS_PER_LINE) -> tuple[s
     }
     p4 = [s for s in valid_splits if words[s[0] - 1].lower() not in weak_words]
     if p4:
-        best = min(p4, key=lambda x: abs(len(x[1]) - len(x[2])))
+        best = _pick(p4)
         return best[1], best[2]
 
     # Priority 5: balanced length
-    best = min(valid_splits, key=lambda x: abs(len(x[1]) - len(x[2])))
+    best = _pick(valid_splits)
     return best[1], best[2]
 
 
@@ -358,9 +391,10 @@ def create_balanced_blocks(
         elif seg.text.strip():
             raw_words = seg.text.strip().split()
             dur = max(0.1, seg.end - seg.start)
-            per_word = dur / max(1, len(raw_words))
+            per_word = min(0.42, max(0.18, dur / max(1, len(raw_words))))
+            base_start = max(seg.start, seg.end - len(raw_words) * per_word)
             for idx, rw in enumerate(raw_words):
-                ws = seg.start + idx * per_word
+                ws = base_start + idx * per_word
                 we = ws + per_word
                 if len(rw) > max_chars_per_line:
                     for part, p_start, p_end in _split_oversized_word(
@@ -387,20 +421,29 @@ def create_balanced_blocks(
 
         silence_gap = w.start - (cur_end or w.start)
         candidate = cur_words + [w.word]
+        joined_cur = " ".join(cur_words)
+        joined_cand = " ".join(candidate)
         l1, l2 = _find_best_split(candidate, max_chars_per_line)
-        fits_two_lines = len(l1) <= max_chars_per_line and len(l2) <= max_chars_per_line
+        fits_two_lines = len(joined_cand) <= min(72, max_chars_per_line * 2) and len(l1) <= max_chars_per_line and len(l2) <= max_chars_per_line
         prev_ended_sentence = cur_words[-1][-1] in ".!?"
-        duration_ok = (w.end - cur_start) <= MAX_DURATION
+        duration_ok = (w.end - cur_start) <= MAX_CONTINUOUS_DURATION
+        soft_clause_split = len(joined_cur) >= 38 and (
+            cur_words[-1].endswith((",", ";"))
+            or w.word.lower() in {"and", "but", "or", "so", "because", "when", "while", "if"}
+        )
 
         if (
-            silence_gap > MAX_SILENCE_GAP
+            silence_gap > 1.2
+            or (silence_gap > MAX_SILENCE_GAP and len(joined_cur) >= 12)
             or not fits_two_lines
             or not duration_ok
-            or (prev_ended_sentence and len(" ".join(cur_words)) > 15)
+            or soft_clause_split
+            or (prev_ended_sentence and len(joined_cur) >= 20)
         ):
             fl1, fl2 = _find_best_split(cur_words, max_chars_per_line)
             block_text = f"{fl1}\\N{fl2}" if fl2 else fl1
-            blocks.append((cur_start, cur_end or cur_start, block_text))
+            if not is_hallucinated_text(block_text.replace("\\N", " ")):
+                blocks.append((cur_start, cur_end or cur_start, block_text))
             cur_words = [w.word]
             cur_start = w.start
             cur_end = w.end
@@ -411,7 +454,8 @@ def create_balanced_blocks(
     if cur_words and cur_start is not None:
         fl1, fl2 = _find_best_split(cur_words, max_chars_per_line)
         block_text = f"{fl1}\\N{fl2}" if fl2 else fl1
-        blocks.append((cur_start, cur_end or cur_start, block_text))
+        if not is_hallucinated_text(block_text.replace("\\N", " ")):
+            blocks.append((cur_start, cur_end or cur_start, block_text))
 
     return blocks
 
@@ -425,14 +469,36 @@ def apply_timing_rules(
     if not blocks:
         return []
 
-    adjusted = []
+    prepared = []
     for start, end, text in blocks:
+        raw_text = text.strip()
+        if not raw_text or is_hallucinated_text(raw_text.replace("\\N", " ")):
+            continue
+        is_dual = raw_text.startswith("- ") and ("\\N- " in raw_text or "\n- " in raw_text)
+        if not is_dual:
+            single = " ".join(raw_text.replace("\\N", " ").replace("\n", " ").split())
+            if len(single) > MAX_CHARS_PER_LINE:
+                l1, l2 = _find_best_split(single.split(), MAX_CHARS_PER_LINE)
+                raw_text = f"{l1}\\N{l2}" if l2 else l1
+            else:
+                raw_text = single
         s = max(0.0, start + offset)
         e = max(s + 0.1, end + offset + END_PADDING)
-        adjusted.append([s, e, text])
+        prepared.append([s, e, raw_text])
 
     # Sort chronologically just in case input cues were out of order
-    adjusted.sort(key=lambda item: item[0])
+    prepared.sort(key=lambda item: item[0])
+
+    # Deduplicate adjacent identical cues
+    adjusted = []
+    for item in prepared:
+        if adjusted:
+            prev_norm = " ".join(adjusted[-1][2].replace("\\N", " ").split()).lower()
+            cur_norm = " ".join(item[2].replace("\\N", " ").split()).lower()
+            if prev_norm == cur_norm and (item[0] - adjusted[-1][1]) <= 2.5:
+                adjusted[-1][1] = min(adjusted[-1][0] + MAX_DURATION, max(adjusted[-1][1], item[1]))
+                continue
+        adjusted.append(item)
 
     for i in range(len(adjusted)):
         s, e, text = adjusted[i]
@@ -471,7 +537,11 @@ def apply_timing_rules(
     return [(s, e, text) for s, e, text in adjusted]
 
 
-def write_ass_file(blocks: list[tuple[float, float, str]], output_path: str) -> None:
+def write_ass_file(
+    blocks: list[tuple[float, float, str]],
+    output_path: str,
+    status_comment: str | None = None,
+) -> None:
     """Write styled ASS subtitle file."""
     lines = []
     for start, end, text in blocks:
@@ -484,8 +554,16 @@ def write_ass_file(blocks: list[tuple[float, float, str]], output_path: str) -> 
             f"Dialogue: 0,{format_ass_timestamp(start)},{format_ass_timestamp(end)},Default,,0,0,0,,{sanitized}"
         )
 
+    header = (
+        ASS_HEADER.replace(
+            "; Generated by SRM ONLINE SUBTITLE BOT",
+            f"; Generated by SRM ONLINE SUBTITLE BOT\n; {status_comment}",
+        )
+        if status_comment
+        else ASS_HEADER
+    )
     with open(output_path, "w", encoding="utf-8") as f:
-        f.write(ASS_HEADER)
+        f.write(header)
         if lines:
             f.write("\n".join(lines) + "\n")
 
@@ -533,3 +611,126 @@ def write_vtt_file(blocks: list[tuple[float, float, str]], output_path: str) -> 
             f.write(
                 f"{format_vtt_timestamp(start)} --> {format_vtt_timestamp(end)}\n{final_text}\n\n"
             )
+
+
+async def refine_blocks_with_gemini(
+    blocks: list[tuple[float, float, str]],
+    media_context: str = "",
+    max_chars_per_line: int = MAX_CHARS_PER_LINE,
+) -> tuple[list[tuple[float, float, str]], str]:
+    """ID-locked 70-cue Gemini editorial polish pass; returns (polished_blocks, status_comment)."""
+    if not blocks:
+        return blocks, "Gemini: SKIPPED (no cues)"
+    raw_keys = os.getenv("GEMINI_API_KEY", "").strip()
+    keys = [k.strip() for k in re.split(r"[,;\s]+", raw_keys) if k.strip()]
+    if not keys:
+        return blocks, "Gemini: SKIPPED (no GEMINI_API_KEY)"
+
+    refined = list(blocks)
+    batch_size = 70
+    overlap = 5
+    applied_batches = 0
+    total_batches = 0
+    used_model = ""
+    last_err = ""
+    models = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
+
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
+        for start_idx in range(0, len(refined), batch_size):
+            total_batches += 1
+            end_idx = min(start_idx + batch_size, len(refined))
+            ctx_start = max(0, start_idx - overlap)
+            ctx_cues = [
+                {"id": i, "text": refined[i][2].replace("\\N", " ")}
+                for i in range(ctx_start, start_idx)
+            ]
+            edit_cues = [
+                {"id": i, "text": refined[i][2].replace("\\N", " ")}
+                for i in range(start_idx, end_idx)
+            ]
+            prompt = (
+                f"You are a senior Netflix subtitle editor. "
+                f"{f'Media context: {media_context}. ' if media_context else ''}"
+                "Fix ASR errors, proper nouns, punctuation, and capitalization in the edit cues. "
+                'If two speakers exchange rapid lines in one cue, format as "- Line 1\\n- Line 2". '
+                'Set text to "" for pure ASR hallucinations/loops or repeated screams. '
+                f"Condense filler if >20 CPS. Keep each cue <= {min(72, max_chars_per_line * 2)} chars. "
+                'Return ONLY a JSON array of {"id": number, "text": string}.\n'
+                + (f"Read-only context:\n{json.dumps(ctx_cues)}\n" if ctx_cues else "")
+                + f"Edit these cues:\n{json.dumps(edit_cues)}"
+            )
+
+            updated_map: dict[int, str] | None = None
+            for key in keys:
+                for model_name in models:
+                    gen_cfg: dict = {"temperature": 0.1, "responseMimeType": "application/json"}
+                    if model_name.startswith("gemini-2.5"):
+                        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                    payload = {
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": gen_cfg,
+                    }
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+                    try:
+                        async with session.post(url, json=payload) as resp:
+                            if 200 <= resp.status < 300:
+                                data = await resp.json()
+                                raw_txt = (
+                                    data.get("candidates", [{}])[0]
+                                    .get("content", {})
+                                    .get("parts", [{}])[0]
+                                    .get("text", "")
+                                    .strip()
+                                )
+                                raw_txt = re.sub(r"^```(?:json)?|```$", "", raw_txt, flags=re.I).strip()
+                                parsed = json.loads(raw_txt)
+                                if isinstance(parsed, dict):
+                                    parsed = parsed.get("cues") or parsed.get("items") or parsed.get("results") or []
+                                if isinstance(parsed, list):
+                                    mp = {}
+                                    for item in parsed:
+                                        if not isinstance(item, dict):
+                                            continue
+                                        try:
+                                            cid = int(item.get("id", -1))
+                                        except (TypeError, ValueError):
+                                            continue
+                                        if start_idx <= cid < end_idx:
+                                            mp[cid] = str(item.get("text", "")).strip()
+                                    if mp:
+                                        updated_map = mp
+                                        used_model = model_name
+                                        break
+                            else:
+                                last_err = f"HTTP {resp.status} ({model_name})"
+                    except Exception as exc:
+                        last_err = f"{type(exc).__name__}: {str(exc)[:60]}"
+                if updated_map is not None:
+                    break
+
+            if updated_map is not None:
+                applied_batches += 1
+                for i in range(start_idx, end_idx):
+                    if i not in updated_map:
+                        continue
+                    nt = updated_map[i]
+                    if not nt or is_hallucinated_text(nt):
+                        refined[i] = (refined[i][0], refined[i][1], "")
+                    elif nt.startswith("- ") and ("\n- " in nt or "\\N- " in nt):
+                        refined[i] = (refined[i][0], refined[i][1], nt.replace("\n", "\\N"))
+                    else:
+                        single = " ".join(nt.replace("\n", " ").replace("\\N", " ").split())
+                        if len(single) > max_chars_per_line:
+                            l1, l2 = _find_best_split(single.split(), max_chars_per_line)
+                            nt = f"{l1}\\N{l2}" if l2 else l1
+                        else:
+                            nt = single
+                        refined[i] = (refined[i][0], refined[i][1], nt)
+
+    out = [(s, e, t) for s, e, t in refined if t.strip()]
+    status = (
+        f"Gemini: OK ({used_model}, {applied_batches}/{total_batches} batches)"
+        if applied_batches > 0
+        else f"Gemini: SKIPPED ({last_err or 'no response'})"
+    )
+    return out, status

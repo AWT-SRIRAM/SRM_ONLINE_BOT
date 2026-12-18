@@ -1,7 +1,11 @@
 """Cloud (Groq Whisper / Deepgram) and optional local (faster-whisper) ASR engine."""
 
 import asyncio
+import math
 import os
+import struct
+import subprocess
+import tempfile
 import aiohttp
 
 from .config import (
@@ -309,35 +313,202 @@ async def _transcribe_deepgram(
     ], detected
 
 
+def _build_speech_mask_8k(pcm_bytes: bytes) -> list[bool]:
+    frame_samples = 160  # 20 ms at 8000 Hz
+    total_samples = len(pcm_bytes) // 2
+    num_frames = total_samples // frame_samples
+    if num_frames < 10:
+        return []
+    frame_rms: list[float] = []
+    for f in range(num_frames):
+        base = f * frame_samples * 2
+        samples = struct.unpack_from(f"<{frame_samples}h", pcm_bytes, base)
+        sum_sq = sum((s / 32768.0) ** 2 for s in samples)
+        frame_rms.append(math.sqrt(sum_sq / frame_samples))
+    non_zero = sorted(v for v in frame_rms if v > 0.0001)
+    noise_floor = non_zero[min(len(non_zero) - 1, int(len(non_zero) * 0.20))] if non_zero else 0.0
+    threshold = max(noise_floor * 1.65, 0.0045)
+    raw = [v >= threshold for v in frame_rms]
+    bridged = list(raw)
+    for i in range(1, num_frames - 1):
+        if not raw[i] and raw[i - 1] and raw[i + 1]:
+            bridged[i] = True
+    mask = [False] * num_frames
+    for i, active in enumerate(bridged):
+        if active:
+            for j in range(max(0, i - 1), min(num_frames, i + 7)):
+                mask[j] = True
+    return mask
+
+
+def _extract_vad_mask_sync(audio_path: str) -> list[bool]:
+    fd, pcm_path = tempfile.mkstemp(suffix=".pcm")
+    os.close(fd)
+    try:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                audio_path,
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "8000",
+                "-af",
+                "highpass=f=300,lowpass=f=3400",
+                "-f",
+                "s16le",
+                pcm_path,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=45,
+            check=False,
+        )
+        if os.path.exists(pcm_path) and os.path.getsize(pcm_path) > 0:
+            with open(pcm_path, "rb") as f:
+                return _build_speech_mask_8k(f.read())
+    except Exception:
+        pass
+    finally:
+        if os.path.exists(pcm_path):
+            try:
+                os.remove(pcm_path)
+            except OSError:
+                pass
+    return []
+
+
+def align_segments_with_vad(segments: list[SegmentItem], mask: list[bool]) -> list[SegmentItem]:
+    if not mask or not segments:
+        return segments
+    frame_sec = 0.020
+    last_idx = len(mask) - 1
+    out: list[SegmentItem] = []
+    for seg in segments:
+        if not seg.words:
+            out.append(seg)
+            continue
+        words = [WordItem(w.word, w.start, w.end) for w in seg.words]
+        # Pass 1: Collapse linear-split / stretched-silence runs
+        idx = 0
+        while idx < len(words):
+            d0 = words[idx].end - words[idx].start
+            f0 = min(last_idx, max(0, int(words[idx].start / frame_sec)))
+            is_linear = (
+                idx + 1 < len(words)
+                and d0 > 1.2
+                and (words[idx + 1].end - words[idx + 1].start) > 1.2
+                and (words[idx + 1].start - words[idx].end) <= 0.35
+            )
+            is_stretched = d0 > 1.5 and not mask[f0]
+            if not is_linear and not is_stretched:
+                idx += 1
+                continue
+            end_run = idx
+            while end_run + 1 < len(words):
+                nxt = words[end_run + 1]
+                f_nxt = min(last_idx, max(0, int(nxt.start / frame_sec)))
+                if (nxt.start - words[end_run].end) <= 0.35 and ((nxt.end - nxt.start) > 1.2 or not mask[f_nxt]):
+                    end_run += 1
+                else:
+                    break
+            span_start = words[idx].start
+            span_end = words[end_run].end
+            count = end_run - idx + 1
+            f_from = min(last_idx, max(0, int(span_start / frame_sec)))
+            f_to = min(last_idx, max(f_from, int(span_end / frame_sec)))
+            last_speech = next((f for f in range(f_to, f_from - 1, -1) if mask[f]), -1)
+            if last_speech >= 0:
+                first_speech = last_speech
+                silent_run = 0
+                for f in range(last_speech, f_from - 1, -1):
+                    if mask[f]:
+                        first_speech = f
+                        silent_run = 0
+                    else:
+                        silent_run += 1
+                        if silent_run > 15:
+                            break
+                b_start = max(span_start, first_speech * frame_sec)
+                b_end = max(b_start + 0.25 * count, min(span_end, last_speech * frame_sec + 0.12))
+            else:
+                b_end = span_end
+                b_start = max(span_start, b_end - min(span_end - span_start, count * 0.38))
+            word_dur = max(0.18, min(0.42, (b_end - b_start) / count))
+            packed_start = max(span_start, b_end - count * word_dur)
+            for k in range(idx, end_run + 1):
+                s = packed_start + (k - idx) * word_dur
+                words[k] = WordItem(words[k].word, s, s + word_dur)
+            idx = end_run + 1
+
+        # Pass 2: Onset & trailing-silence alignment
+        for i, w in enumerate(words):
+            prev_end = words[i - 1].end if i > 0 else 0.0
+            is_onset = i == 0 or (w.start - prev_end) > 0.22
+            new_start = w.start
+            if is_onset:
+                f_start = min(last_idx, max(0, int(w.start / frame_sec)))
+                if not mask[f_start]:
+                    f_limit = min(last_idx, max(f_start, int(min(w.end - 0.06, w.start + 2.00) / frame_sec)))
+                    found = next((f for f in range(f_start, f_limit + 1) if mask[f]), -1)
+                    if found >= 0:
+                        new_start = max(prev_end + 0.02, found * frame_sec)
+            next_start = words[i + 1].start if i + 1 < len(words) else float("inf")
+            is_end = i + 1 == len(words) or (next_start - w.end) > 0.30
+            new_end = w.end
+            if is_end and (w.end - new_start) > 0.25:
+                f_end = min(last_idx, max(0, int(w.end / frame_sec)))
+                f_min = min(f_end, max(0, int((new_start + 0.08) / frame_sec)))
+                last_active = next((f for f in range(f_end, f_min - 1, -1) if mask[f]), -1)
+                if last_active >= 0 and (w.end - last_active * frame_sec) > 0.25:
+                    new_end = min(w.end, last_active * frame_sec + 0.12)
+            words[i] = WordItem(w.word, new_start, max(new_end, new_start + 0.06))
+
+        out.append(SegmentItem(text=seg.text, start=words[0].start, end=words[-1].end, words=words))
+    return out
+
+
 async def transcribe_audio(
     audio_path: str, language: str | None = None
 ) -> tuple[list[SegmentItem], str]:
-    """Transcribe audio using configured backend with resilient fallback."""
+    """Transcribe audio using configured backend with resilient fallback and VAD alignment."""
     if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
         raise RuntimeError("Extracted audio file is empty. Please try another media file.")
 
     if ASR_BACKEND == "local":
-        return await asyncio.to_thread(_transcribe_local_sync, audio_path, language)
-    if ASR_BACKEND == "deepgram":
+        segments, detected = await asyncio.to_thread(_transcribe_local_sync, audio_path, language)
+    elif ASR_BACKEND == "deepgram":
         if DEEPGRAM_API_KEY:
             try:
-                return await _transcribe_deepgram(audio_path, language)
+                segments, detected = await _transcribe_deepgram(audio_path, language)
             except Exception:
                 if GROQ_API_KEY:
-                    return await _transcribe_groq(audio_path, language)
-                raise
+                    segments, detected = await _transcribe_groq(audio_path, language)
+                else:
+                    raise
+        elif GROQ_API_KEY:
+            segments, detected = await _transcribe_groq(audio_path, language)
+        else:
+            segments, detected = await _transcribe_deepgram(audio_path, language)
+    else:
+        # Default: groq, with runtime fallback to deepgram if both keys are configured
         if GROQ_API_KEY:
-            return await _transcribe_groq(audio_path, language)
-        return await _transcribe_deepgram(audio_path, language)
+            try:
+                segments, detected = await _transcribe_groq(audio_path, language)
+            except Exception:
+                if DEEPGRAM_API_KEY:
+                    segments, detected = await _transcribe_deepgram(audio_path, language)
+                else:
+                    raise
+        elif DEEPGRAM_API_KEY:
+            segments, detected = await _transcribe_deepgram(audio_path, language)
+        else:
+            segments, detected = await _transcribe_groq(audio_path, language)
 
-    # Default: groq, with runtime fallback to deepgram if both keys are configured
-    if GROQ_API_KEY:
-        try:
-            return await _transcribe_groq(audio_path, language)
-        except Exception:
-            if DEEPGRAM_API_KEY:
-                return await _transcribe_deepgram(audio_path, language)
-            raise
-    if DEEPGRAM_API_KEY:
-        return await _transcribe_deepgram(audio_path, language)
-    return await _transcribe_groq(audio_path, language)
+    vad_mask = await asyncio.to_thread(_extract_vad_mask_sync, audio_path)
+    if vad_mask and segments:
+        segments = align_segments_with_vad(segments, vad_mask)
+    return segments, detected
