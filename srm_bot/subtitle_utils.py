@@ -63,6 +63,7 @@ class WordItem:
     word: str
     start: float
     end: float
+    speaker: int | None = None
 
 
 @dataclass
@@ -402,9 +403,9 @@ def create_balanced_blocks(
                     for part, p_start, p_end in _split_oversized_word(
                         word_str, w.start, w.end, max_chars_per_line
                     ):
-                        all_words.append(WordItem(part, p_start, p_end))
+                        all_words.append(WordItem(part, p_start, p_end, w.speaker))
                 else:
-                    all_words.append(WordItem(word_str, w.start, w.end))
+                    all_words.append(WordItem(word_str, w.start, w.end, w.speaker))
         elif seg.text.strip():
             raw_words = seg.text.strip().split()
             dur = max(0.1, seg.end - seg.start)
@@ -425,12 +426,26 @@ def create_balanced_blocks(
         return []
 
     blocks: list[tuple[float, float, str]] = []
+    cur_items: list[WordItem] = []
     cur_words: list[str] = []
     cur_start: float | None = None
     cur_end: float | None = None
 
+    def _format_block(items: list[WordItem], words_list: list[str]) -> str:
+        speakers = [it.speaker for it in items if it.speaker is not None]
+        if len(speakers) == len(items) and len(set(speakers)) == 2:
+            turn_idx = next((idx for idx in range(1, len(items)) if items[idx].speaker != items[0].speaker), None)
+            if turn_idx is not None and all(it.speaker == items[0].speaker for it in items[:turn_idx]) and all(it.speaker == items[turn_idx].speaker for it in items[turn_idx:]):
+                p1 = f"- {' '.join(words_list[:turn_idx])}"
+                p2 = f"- {' '.join(words_list[turn_idx:])}"
+                if len(p1) <= max_chars_per_line and len(p2) <= max_chars_per_line:
+                    return f"{p1}\\N{p2}"
+        fl1, fl2 = _find_best_split(words_list, max_chars_per_line)
+        return f"{fl1}\\N{fl2}" if fl2 else fl1
+
     for w in all_words:
         if cur_start is None:
+            cur_items = [w]
             cur_words = [w.word]
             cur_start = w.start
             cur_end = w.end
@@ -457,20 +472,20 @@ def create_balanced_blocks(
             or soft_clause_split
             or (prev_ended_sentence and len(joined_cur) >= 20)
         ):
-            fl1, fl2 = _find_best_split(cur_words, max_chars_per_line)
-            block_text = f"{fl1}\\N{fl2}" if fl2 else fl1
+            block_text = _format_block(cur_items, cur_words)
             if not is_hallucinated_text(block_text.replace("\\N", " ")):
                 blocks.append((cur_start, cur_end or cur_start, block_text))
+            cur_items = [w]
             cur_words = [w.word]
             cur_start = w.start
             cur_end = w.end
         else:
+            cur_items.append(w)
             cur_words.append(w.word)
             cur_end = w.end
 
     if cur_words and cur_start is not None:
-        fl1, fl2 = _find_best_split(cur_words, max_chars_per_line)
-        block_text = f"{fl1}\\N{fl2}" if fl2 else fl1
+        block_text = _format_block(cur_items, cur_words)
         if not is_hallucinated_text(block_text.replace("\\N", " ")):
             blocks.append((cur_start, cur_end or cur_start, block_text))
 
@@ -619,6 +634,46 @@ def snap_blocks_to_scene_cuts(
     return snapped
 
 
+def extend_cps_into_silence(
+    blocks: list[tuple[float, float, str]], cuts: list[float] | None = None
+) -> list[tuple[float, float, str]]:
+    """Borrow up to +0.50s of trailing silence to bring >20 CPS cues into compliance."""
+    if not blocks:
+        return blocks
+    extended: list[tuple[float, float, str]] = []
+    for i, (s, e, text) in enumerate(blocks):
+        plain_len = len(text.replace("\\N", " ").replace("{\\an8}", ""))
+        needed_dur = plain_len / MAX_CPS if MAX_CPS > 0 else 0.0
+        cur_dur = e - s
+        if needed_dur > cur_dur:
+            next_cue_cap = (blocks[i + 1][0] - FRAME_GAP) if i + 1 < len(blocks) else (e + 0.50)
+            shot_cap = (
+                min((c - FRAME_GAP for c in cuts if c > e), default=e + 0.50)
+                if cuts
+                else (e + 0.50)
+            )
+            hard_cap = min(e + 0.50, s + MAX_DURATION, next_cue_cap, shot_cap)
+            if hard_cap > e:
+                e = min(s + needed_dur, hard_cap)
+        extended.append((s, e, text))
+    return extended
+
+
+def apply_top_positioning(
+    blocks: list[tuple[float, float, str]], occupied: list[tuple[float, float]]
+) -> list[tuple[float, float, str]]:
+    """Prepend {\\an8} to dialogue cues overlapping bottom-third occupied intervals."""
+    if not blocks or not occupied:
+        return blocks
+    out: list[tuple[float, float, str]] = []
+    for s, e, text in blocks:
+        if any(s < occ_e and e > occ_s for occ_s, occ_e in occupied):
+            out.append((s, e, text if text.startswith("{\\an8}") else "{\\an8}" + text))
+        else:
+            out.append((s, e, text))
+    return out
+
+
 def write_ass_file(
     blocks: list[tuple[float, float, str]],
     output_path: str,
@@ -636,7 +691,11 @@ def write_ass_file(
         else:
             formatted = clean
         prev_ended_sentence = clean.replace("\\N", " ").rstrip("\"'").endswith((".", "!", "?"))
-        sanitized = formatted.replace("{", "(").replace("}", ")")
+        has_top = formatted.startswith("{\\an8}")
+        body = formatted[6:] if has_top else formatted
+        sanitized = body.replace("{", "(").replace("}", ")")
+        if has_top:
+            sanitized = "{\\an8}" + sanitized
         lines.append(
             f"Dialogue: 0,{format_ass_timestamp(start)},{format_ass_timestamp(end)},Default,,0,0,0,,{sanitized}"
         )

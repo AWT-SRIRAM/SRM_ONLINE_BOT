@@ -33,6 +33,7 @@ from .config import (
     TRANSLATE_BACKEND,
 )
 from .media_utils import (
+    detect_bottom_text_intervals,
     detect_scene_cuts,
     extract_best_audio_track,
     extract_embedded_subtitle_smart,
@@ -40,7 +41,9 @@ from .media_utils import (
 )
 from .subtitle_utils import (
     apply_timing_rules,
+    apply_top_positioning,
     create_balanced_blocks,
+    extend_cps_into_silence,
     detect_subtitle_language,
     parse_subtitle_file,
     refine_blocks_with_gemini,
@@ -627,10 +630,16 @@ def create_bot() -> Client:
                                 blocks, media_context=raw_name, max_chars_per_line=MAX_CHARS_PER_LINE
                             )
                             blocks = apply_timing_rules(blocks)
+                        scene_cuts: list[float] = []
                         if ext in {"mp4", "mkv", "avi", "mov", "webm"}:
                             scene_cuts = await detect_scene_cuts(dl_path)
                             if scene_cuts:
                                 blocks = snap_blocks_to_scene_cuts(blocks, scene_cuts)
+                        blocks = extend_cps_into_silence(blocks, scene_cuts)
+                        if scene_cuts and ext in {"mp4", "mkv", "avi", "mov", "webm"}:
+                            occupied = await detect_bottom_text_intervals(dl_path, scene_cuts)
+                            if occupied:
+                                blocks = apply_top_positioning(blocks, occupied)
                         out_path = os.path.join(
                             DOWNLOAD_DIR, f"{safe_stem}_{message.id}.ass"
                         )

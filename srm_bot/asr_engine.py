@@ -241,6 +241,7 @@ async def _transcribe_deepgram(
         "smart_format": "true",
         "punctuate": "true",
         "utterances": "true",
+        "diarize_model": "latest",
     }
     if language:
         params["language"] = language
@@ -297,6 +298,7 @@ async def _transcribe_deepgram(
             word=w.get("punctuated_word") or w.get("word", ""),
             start=float(w.get("start", 0.0)),
             end=float(w.get("end", 0.0)),
+            speaker=w.get("speaker"),
         )
         for w in raw_words
         if (w.get("punctuated_word") or w.get("word", "")).strip()

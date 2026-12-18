@@ -14,10 +14,12 @@ from srm_bot.config import (
     DOWNLOAD_DIR,
     MAX_CHARS_PER_LINE,
 )
-from srm_bot.media_utils import detect_scene_cuts, extract_best_audio_track, extract_embedded_subtitle_smart
+from srm_bot.media_utils import detect_bottom_text_intervals, detect_scene_cuts, extract_best_audio_track, extract_embedded_subtitle_smart
 from srm_bot.subtitle_utils import (
     apply_timing_rules,
+    apply_top_positioning,
     create_balanced_blocks,
+    extend_cps_into_silence,
     detect_subtitle_language,
     parse_subtitle_file,
     refine_blocks_with_gemini,
@@ -98,10 +100,17 @@ async def _convert_file_async(file_path: str, mode_label: str) -> str:
             )
             blocks = apply_timing_rules(blocks)
 
+        scene_cuts: list[float] = []
         if ext in {"mp4", "mkv", "avi", "mov", "webm"}:
             scene_cuts = await detect_scene_cuts(in_copy)
             if scene_cuts:
                 blocks = snap_blocks_to_scene_cuts(blocks, scene_cuts)
+        if mode == "ass":
+            blocks = extend_cps_into_silence(blocks, scene_cuts)
+            if scene_cuts and ext in {"mp4", "mkv", "avi", "mov", "webm"}:
+                occupied = await detect_bottom_text_intervals(in_copy, scene_cuts)
+                if occupied:
+                    blocks = apply_top_positioning(blocks, occupied)
 
         base = os.path.splitext(upload_name)[0]
         if mode == "ass":

@@ -40,6 +40,71 @@ async def detect_scene_cuts(video_path: str) -> list[float]:
     return cuts
 
 
+_rapidocr_engine = None
+
+
+def _detect_bottom_text_sync(video_path: str, shot_cuts: list[float]) -> list[tuple[float, float]]:
+    """Sample 1 frame 0.5s after each shot cut and run detection-only RapidOCR on bottom 22%."""
+    global _rapidocr_engine
+    try:
+        import cv2
+        from rapidocr import RapidOCR
+    except ImportError:
+        return []
+
+    if _rapidocr_engine is None:
+        try:
+            _rapidocr_engine = RapidOCR()
+        except Exception:
+            return []
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return []
+
+    intervals: list[tuple[float, float]] = []
+    if shot_cuts:
+        if shot_cuts[0] >= 0.8:
+            intervals.append((0.0, shot_cuts[0]))
+        for i in range(len(shot_cuts) - 1):
+            if shot_cuts[i + 1] - shot_cuts[i] >= 0.8:
+                intervals.append((shot_cuts[i], shot_cuts[i + 1]))
+        intervals.append((shot_cuts[-1], shot_cuts[-1] + 90.0))
+
+    occupied: list[tuple[float, float]] = []
+    try:
+        for start_s, end_s in intervals:
+            cap.set(cv2.CAP_PROP_POS_MSEC, (start_s + 0.5) * 1000.0)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            h = frame.shape[0]
+            bottom_strip = frame[int(h * 0.78):, :]
+            out = _rapidocr_engine(bottom_strip, use_det=True, use_cls=False, use_rec=False)
+            boxes = getattr(out, "boxes", None)
+            if boxes is None or len(boxes) == 0:
+                continue
+            scores = getattr(out, "scores", None)
+            if scores is not None and len(scores) > 0:
+                if not any(float(sc) >= 0.5 for sc in scores):
+                    continue
+            occupied.append((start_s, end_s))
+    except Exception:
+        return occupied
+    finally:
+        cap.release()
+    return occupied
+
+
+async def detect_bottom_text_intervals(
+    video_path: str, shot_cuts: list[float]
+) -> list[tuple[float, float]]:
+    """Run detection-only RapidOCR across scene keyframes in a worker thread."""
+    if not shot_cuts or not os.path.exists(video_path):
+        return []
+    return await asyncio.to_thread(_detect_bottom_text_sync, video_path, shot_cuts)
+
+
 def is_ffmpeg_available() -> bool:
     """Return True if both ffmpeg and ffprobe are installed on PATH."""
     return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
