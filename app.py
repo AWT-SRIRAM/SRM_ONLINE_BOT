@@ -1,7 +1,10 @@
 """Hugging Face Gradio Space entrypoint: runs Pyrogram bot + Gradio web converter."""
 
 import asyncio
+import hmac
+import json
 import os
+import re
 import shutil
 import threading
 import uuid
@@ -37,7 +40,15 @@ from srm_bot.subtitle_utils import (
 from srm_bot.translate_engine import translate_to_tamil
 
 
+ENABLE_TELEGRAM_BOT = os.getenv("ENABLE_TELEGRAM_BOT", "true").strip().lower() == "true"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$", re.I)
+
+
 def _start_telegram_bot_thread() -> None:
+    if not ENABLE_TELEGRAM_BOT:
+        print("Telegram bot disabled (ENABLE_TELEGRAM_BOT=false).")
+        return
+
     def _runner() -> None:
         try:
             asyncio.run(run_bot())
@@ -46,6 +57,84 @@ def _start_telegram_bot_thread() -> None:
 
     t = threading.Thread(target=_runner, name="pyrogram-bot", daemon=True)
     t.start()
+
+
+def _verify_mica_request(request: gr.Request | None) -> None:
+    expected = os.getenv("MICA_API_TOKEN", "").strip()
+    if not expected:
+        return
+    provided = ""
+    if request is not None and getattr(request, "headers", None) is not None:
+        provided = (request.headers.get("x-mica-key") or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise gr.Error("Unauthorized: invalid X-Mica-Key")
+
+
+def mica_cache_check(
+    audio_sha256_str: str,
+    output_format: str = "ass",
+    request: gr.Request = None,
+) -> str:
+    """Check SHA-256 subtitle cache via Gradio API so Mica skips uploading duplicate audio."""
+    _verify_mica_request(request)
+    digest = (audio_sha256_str or "").strip().lower()
+    if not _SHA256_RE.match(digest):
+        return json.dumps({"hit": False, "subtitle": None})
+    cached = get_cached_ass(digest)
+    if cached is None:
+        return json.dumps({"hit": False, "subtitle": None})
+    ass_text = cached.read_text(encoding="utf-8", errors="replace")
+    fmt = "vtt" if (output_format or "ass").strip().lower() == "vtt" else "ass"
+    if fmt == "vtt":
+        from srm_bot.api_server import ass_to_webvtt
+
+        return json.dumps({"hit": True, "format": fmt, "subtitle": ass_to_webvtt(ass_text)})
+    return json.dumps({"hit": True, "format": fmt, "subtitle": ass_text})
+
+
+def mica_transcribe(
+    audio_file,
+    filename: str = "episode.mp4",
+    shot_cuts_json: str = "[]",
+    genre: str = "anime",
+    output_format: str = "ass",
+    request: gr.Request = None,
+) -> str:
+    """Transcribe client-extracted audio only via frozen v1.0 pipeline (no stream_url)."""
+    _verify_mica_request(request)
+    if not audio_file:
+        raise gr.Error("Please upload an extracted audio file.")
+    src_path = audio_file if isinstance(audio_file, str) else getattr(audio_file, "name", "")
+    if not src_path or not os.path.exists(src_path):
+        raise gr.Error("Uploaded audio file not found.")
+    try:
+        cuts = json.loads(shot_cuts_json or "[]")
+        if not isinstance(cuts, list):
+            cuts = []
+    except Exception:
+        cuts = []
+    fmt = "vtt" if (output_format or "ass").strip().lower() == "vtt" else "ass"
+    ext = os.path.splitext(src_path)[1].lower() or ".mp3"
+    temp_path = os.path.join(DOWNLOAD_DIR, f"mica_gr_{uuid.uuid4().hex[:10]}{ext}")
+    shutil.copyfile(src_path, temp_path)
+    try:
+        from srm_bot.api_server import run_subtitle_pipeline
+
+        result_text, _ = asyncio.run(
+            run_subtitle_pipeline(
+                audio_path=temp_path,
+                filename=filename or "episode.mp4",
+                shot_cuts=cuts,
+                output_format=fmt,
+            )
+        )
+        return result_text
+    finally:
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
 
 
 async def _convert_file_async(file_path: str, mode_label: str) -> str:
@@ -207,6 +296,34 @@ with gr.Blocks(title="SRM Subtitle Converter") as demo:
     btn = gr.Button("Convert", variant="primary")
     file_out = gr.File(label="Download Subtitle")
     btn.click(fn=convert_sync, inputs=[file_in, mode_in], outputs=file_out)
+
+    # Hidden named Gradio API endpoints for Mica PC & Mica Android (client-extracted audio only)
+    with gr.Row(visible=False):
+        cache_sha_in = gr.Textbox()
+        cache_fmt_in = gr.Textbox(value="ass")
+        cache_out = gr.Textbox()
+        cache_btn = gr.Button()
+        cache_btn.click(
+            fn=mica_cache_check,
+            inputs=[cache_sha_in, cache_fmt_in],
+            outputs=cache_out,
+            api_name="mica_cache_check",
+        )
+
+        mica_audio_in = gr.File()
+        mica_name_in = gr.Textbox(value="episode.mp4")
+        mica_cuts_in = gr.Textbox(value="[]")
+        mica_genre_in = gr.Textbox(value="anime")
+        mica_fmt_in = gr.Textbox(value="ass")
+        mica_sub_out = gr.Textbox()
+        mica_btn = gr.Button()
+        mica_btn.click(
+            fn=mica_transcribe,
+            inputs=[mica_audio_in, mica_name_in, mica_cuts_in, mica_genre_in, mica_fmt_in],
+            outputs=mica_sub_out,
+            api_name="mica_transcribe",
+            concurrency_limit=2,
+        )
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "7860"))
