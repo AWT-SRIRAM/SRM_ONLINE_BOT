@@ -219,7 +219,13 @@ if __name__ == "__main__":
         from srm_bot.api_server import router as mica_api_router
 
         if getattr(demo, "app", None) is not None:
+            # Prepend API routes BEFORE Gradio's catch-all SPA route so /api/v1/* returns JSON
+            existing_count = len(demo.app.router.routes)
             demo.app.include_router(mica_api_router)
+            new_routes = demo.app.router.routes[existing_count:]
+            demo.app.router.routes[existing_count:] = []
+            for r in reversed(new_routes):
+                demo.app.router.routes.insert(0, r)
     except Exception as exc:
         print(f"Warning: could not mount Mica API router: {exc}")
     demo.block_thread()
