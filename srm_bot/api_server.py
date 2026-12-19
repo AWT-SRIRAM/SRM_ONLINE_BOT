@@ -1,6 +1,7 @@
 """Async FastAPI router exposing the shared SRM Subtitle Engine API on the existing Gradio server."""
 
 import asyncio
+import hmac
 import ipaddress
 import json
 import os
@@ -31,9 +32,11 @@ from .subtitle_utils import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["mica-subtitles"])
+health_router = APIRouter(tags=["health"])
 
 API_TOKEN = os.getenv("MICA_API_TOKEN", "").strip()
 JOBS: dict[str, dict] = {}
+JOB_SEMAPHORE = asyncio.Semaphore(2)
 _MAX_JOBS = 200
 _ASS_TIME_RE = re.compile(r"^(\d+):(\d{2}):(\d{2})\.(\d{2})$")
 _TAG_RE = re.compile(r"\{[^}]*\}")
@@ -41,7 +44,8 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$", re.I)
 
 
 def _verify_token(x_mica_key: str | None) -> None:
-    if API_TOKEN and (x_mica_key or "").strip() != API_TOKEN:
+    expected = os.getenv("MICA_API_TOKEN", API_TOKEN).strip()
+    if expected and not hmac.compare_digest((x_mica_key or "").strip(), expected):
         raise HTTPException(status_code=401, detail="Invalid client key")
 
 
@@ -180,13 +184,14 @@ async def _run_audio_job_async(
     fmt: str,
 ) -> None:
     try:
-        JOBS[job_id]["status"] = "processing"
-        result_text, audio_hash = await run_subtitle_pipeline(
-            audio_path=audio_path,
-            filename=filename,
-            shot_cuts=shot_cuts,
-            output_format=fmt,
-        )
+        async with JOB_SEMAPHORE:
+            JOBS[job_id]["status"] = "processing"
+            result_text, audio_hash = await run_subtitle_pipeline(
+                audio_path=audio_path,
+                filename=filename,
+                shot_cuts=shot_cuts,
+                output_format=fmt,
+            )
         JOBS[job_id] = {
             "status": "done",
             "format": fmt,
@@ -206,30 +211,31 @@ async def _run_audio_job_async(
 async def _run_url_job_async(job_id: str, req: UrlJobRequest) -> None:
     audio_path = os.path.join(DOWNLOAD_DIR, f"api_url_{job_id}.mp3")
     try:
-        JOBS[job_id]["status"] = "processing"
-        header_lines = "".join(f"{k}: {v}\r\n" for k, v in (req.headers or {}).items() if "\r" not in k and "\n" not in k and "\r" not in v and "\n" not in v)
-        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
-        if header_lines:
-            cmd.extend(["-headers", header_lines])
-        cmd.extend(["-i", req.stream_url, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", audio_path])
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-        )
-        try:
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=180.0)
-        except asyncio.TimeoutError:
-            proc.kill()
-            raise RuntimeError("Stream audio extraction timed out")
-        if proc.returncode != 0 or not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
-            raise RuntimeError(f"FFmpeg stream fetch failed: {stderr.decode('utf-8', 'replace')[:200]}")
+        async with JOB_SEMAPHORE:
+            JOBS[job_id]["status"] = "processing"
+            header_lines = "".join(f"{k}: {v}\r\n" for k, v in (req.headers or {}).items() if "\r" not in k and "\n" not in k and "\r" not in v and "\n" not in v)
+            cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+            if header_lines:
+                cmd.extend(["-headers", header_lines])
+            cmd.extend(["-i", req.stream_url, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", audio_path])
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            try:
+                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=180.0)
+            except asyncio.TimeoutError:
+                proc.kill()
+                raise RuntimeError("Stream audio extraction timed out")
+            if proc.returncode != 0 or not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
+                raise RuntimeError(f"FFmpeg stream fetch failed: {stderr.decode('utf-8', 'replace')[:200]}")
 
-        fmt = "vtt" if req.output_format.lower() == "vtt" else "ass"
-        result_text, audio_hash = await run_subtitle_pipeline(
-            audio_path=audio_path,
-            filename=req.filename,
-            shot_cuts=req.shot_cuts,
-            output_format=fmt,
-        )
+            fmt = "vtt" if req.output_format.lower() == "vtt" else "ass"
+            result_text, audio_hash = await run_subtitle_pipeline(
+                audio_path=audio_path,
+                filename=req.filename,
+                shot_cuts=req.shot_cuts,
+                output_format=fmt,
+            )
         JOBS[job_id] = {
             "status": "done",
             "format": fmt,
@@ -246,9 +252,14 @@ async def _run_url_job_async(job_id: str, req: UrlJobRequest) -> None:
                 pass
 
 
+@health_router.get("/health")
+async def root_health():
+    return {"status": "ok", "version": "1.0"}
+
+
 @router.get("/health")
 async def api_health():
-    return {"status": "ok"}
+    return {"status": "ok", "version": "1.0"}
 
 
 @router.get("/cache/{audio_hash}")

@@ -216,11 +216,12 @@ if __name__ == "__main__":
         prevent_thread_lock=True,
     )
     try:
-        from srm_bot.api_server import router as mica_api_router
+        from srm_bot.api_server import health_router, router as mica_api_router
 
         if getattr(demo, "app", None) is not None:
-            # Prepend API routes BEFORE Gradio's catch-all SPA route so /api/v1/* returns JSON
+            # Prepend API & health routes BEFORE Gradio's catch-all SPA route so they return JSON
             existing_count = len(demo.app.router.routes)
+            demo.app.include_router(health_router)
             demo.app.include_router(mica_api_router)
             new_routes = demo.app.router.routes[existing_count:]
             demo.app.router.routes[existing_count:] = []
