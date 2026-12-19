@@ -61,12 +61,10 @@ def _start_telegram_bot_thread() -> None:
 
 def _verify_mica_request(request: gr.Request | None) -> None:
     expected = os.getenv("MICA_API_TOKEN", "").strip()
-    if not expected:
-        return
     provided = ""
     if request is not None and getattr(request, "headers", None) is not None:
         provided = (request.headers.get("x-mica-key") or "").strip()
-    if not provided or not hmac.compare_digest(provided, expected):
+    if not expected or not provided or not hmac.compare_digest(provided, expected):
         raise gr.Error("Unauthorized: invalid X-Mica-Key")
 
 
