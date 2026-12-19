@@ -209,7 +209,17 @@ with gr.Blocks(title="SRM Subtitle Converter") as demo:
     btn.click(fn=convert_sync, inputs=[file_in, mode_in], outputs=file_out)
 
 if __name__ == "__main__":
+    port = int(os.getenv("PORT", "7860"))
     demo.launch(
         server_name="0.0.0.0",
-        server_port=int(os.getenv("PORT", "7860")),
+        server_port=port,
+        prevent_thread_lock=True,
     )
+    try:
+        from srm_bot.api_server import router as mica_api_router
+
+        if getattr(demo, "app", None) is not None:
+            demo.app.include_router(mica_api_router)
+    except Exception as exc:
+        print(f"Warning: could not mount Mica API router: {exc}")
+    demo.block_thread()
